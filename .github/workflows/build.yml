@@ -179,12 +179,17 @@ jobs:
           echo "Verified ${#abis[@]} ABIs and ${#libraries[@]} required static libraries per ABI."
 
       - name: Configure Gradle
+        shell: bash
         run: |
-          mkdir -p ~/.gradle
-          echo 'org.gradle.caching=true' >> ~/.gradle/gradle.properties
-          echo 'org.gradle.parallel=true' >> ~/.gradle/gradle.properties
-          echo 'org.gradle.jvmargs=-Xmx56g -Dfile.encoding=UTF-8 -XX:+UseParallelGC' >> ~/.gradle/gradle.properties
-          echo 'android.native.buildOutput=verbose' >> ~/.gradle/gradle.properties
+            mkdir -p ~/.gradle
+  
+            cat >> ~/.gradle/gradle.properties <<'EOF'
+            org.gradle.caching=true
+            org.gradle.parallel=false
+            org.gradle.workers.max=2
+            org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8 -XX:+UseParallelGC
+            android.native.buildOutput=verbose
+            EOF
 
       - name: Configure Signing
         shell: bash
