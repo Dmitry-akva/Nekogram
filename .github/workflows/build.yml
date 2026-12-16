@@ -125,11 +125,18 @@ jobs:
 
           git submodule status --recursive > native-submodules.txt
 
-          if grep -Eq '^[+-U]' native-submodules.txt; then
-            cat native-submodules.txt
-            echo "ERROR: one or more Git submodules are not at their pinned commits." >&2
+          bad_submodules="$(awk '
+            /^[+U]/ { print; next }
+            /^-/ && $2 !~ /\/test262$/ { print }
+          ' native-submodules.txt)"
+
+          if [[ -n "$bad_submodules" ]]; then
+            printf '%s\n' "$bad_submodules"
+            echo "ERROR: required submodule is missing or not at its pinned commit." >&2
             exit 1
           fi
+
+          echo "All required submodules are at their pinned commits."
 
           chmod +x TMessagesProj/jni/prebuild/*.sh
           bash TMessagesProj/jni/prebuild/build_all.sh
