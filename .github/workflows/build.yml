@@ -14,18 +14,26 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     permissions:
+      contents: read
       id-token: write
       attestations: write
       artifact-metadata: write
     env:
+      CCACHE_DIR: ${{ runner.temp }}/ccache
       CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
       CCACHE_HARDLINK: "true"
       CCACHE_NOHASHDIR: "true"
       CCACHE_MAXSIZE: "10G"
+      NDK_VERSION: "27.3.13750724"
+      API: "21"
+      ABIS: "arm64-v8a armeabi-v7a x86_64 x86"
+      JOBS: "3"
+      MESON_VERSION: "1.12.0"
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: 'recursive'
+          persist-credentials: false
 
       - name: Set up JDK 25
         uses: actions/setup-java@v6
@@ -33,10 +41,19 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
 
-      - name: Set up ccache
-        uses: Chocobo1/setup-ccache-action@v1
+      - name: Install ccache from Ubuntu packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ccache
+          ccache --version
+
+      - name: Cache ccache data
+        uses: actions/cache@v4
         with:
-          remove_stale_cache: false
+          path: ${{ runner.temp }}/ccache
+          key: ${{ runner.os }}-android-ccache-ndk27.3-${{ hashFiles('TMessagesProj/jni/prebuild/build_env.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-android-ccache-ndk27.3-
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -48,6 +65,98 @@ jobs:
         with:
           packages: "build-tools;37.0.0 ndk;27.3.13750724 platforms;android-37.0 cmake;3.22.1"
 
+      - name: Install native build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential \
+            gperf \
+            nasm \
+            ninja-build \
+            patch \
+            perl \
+            pkg-config \
+            python3 \
+            python3-venv \
+            curl \
+            zlib1g-dev
+
+          python3 -m venv "$RUNNER_TEMP/meson-venv"
+          "$RUNNER_TEMP/meson-venv/bin/pip" install --disable-pip-version-check "meson==$MESON_VERSION"
+          echo "$RUNNER_TEMP/meson-venv/bin" >> "$GITHUB_PATH"
+          echo "NINJA_BIN=$(command -v ninja)" >> "$GITHUB_ENV"
+
+      - name: Set Android native toolchain paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          : "${SDK_ROOT:?Android SDK path was not provided by setup-android}"
+
+          test -x "$SDK_ROOT/cmake/3.22.1/bin/cmake"
+          test -x "$SDK_ROOT/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+
+          {
+            printf 'ANDROID_SDK_ROOT=%s\n' "$SDK_ROOT"
+            printf 'ANDROID_NDK_HOME=%s/ndk/%s\n' "$SDK_ROOT" "$NDK_VERSION"
+            printf 'CMAKE_BIN=%s/cmake/3.22.1/bin/cmake\n' "$SDK_ROOT"
+          } >> "$GITHUB_ENV"
+
+      - name: Set up Rust toolchains
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" --version
+
+      - name: Build native static libraries from source
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git submodule status --recursive > native-submodules.txt
+          if grep -Eq '^[+-U]' native-submodules.txt; then
+            cat native-submodules.txt
+            echo "ERROR: one or more Git submodules are not at their pinned commits." >&2
+            exit 1
+          fi
+
+          chmod +x TMessagesProj/jni/prebuild/*.sh
+          bash TMessagesProj/jni/prebuild/build_all.sh
+
+      - name: Verify native libraries and record checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          LIB_DIR="TMessagesProj/jni/prebuild/lib"
+          LLVM_AR="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+          test -x "$LLVM_AR"
+
+          abis=(arm64-v8a armeabi-v7a x86_64 x86)
+          libraries=(
+            libavcodec.a libavformat.a libavutil.a
+            libcrypto.a libssl.a
+            libdav1d.a libopenh264.a libopus.a libvpx.a
+            libsqlite.a
+            libswresample.a libswscale.a
+            libtde2e.a libtdutils.a
+            libtgrust.a libtwidget_rust.a
+          )
+
+          for abi in "${abis[@]}"; do
+            for library in "${libraries[@]}"; do
+              archive="$LIB_DIR/$abi/$library"
+              test -s "$archive" || { echo "Missing archive: $archive" >&2; exit 1; }
+              "$LLVM_AR" t "$archive" >/dev/null
+            done
+          done
+
+          find "$LIB_DIR" -type f -name '*.a' -print0 | sort -z | xargs -0 sha256sum > native-libraries.sha256
+          echo "Verified ${#abis[@]} ABIs and ${#libraries[@]} required static libraries per ABI."
+
       - name: Configure Gradle
         run: |
           mkdir -p ~/.gradle
@@ -57,47 +166,43 @@ jobs:
           echo 'android.native.buildOutput=verbose' >> ~/.gradle/gradle.properties
 
       - name: Configure Signing
-        run: |
-          echo "storeFile=${{ github.workspace }}/keystore.jks" >> local.properties
-          echo "storePassword=${{ secrets.KEYSTORE_PASSWORD }}" >> local.properties
-          echo "keyAlias=${{ secrets.KEY_ALIAS }}" >> local.properties
-          echo "keyPassword=${{ secrets.KEY_PASSWORD }}" >> local.properties
-          
-          echo "${{ secrets.KEYSTORE_JKS }}" | base64 --decode > keystore.jks
-
-      - name: Configure Secrets
-        run: |
-          echo "apiId=${{ secrets.API_ID }}" >> local.properties
-          echo "apiHash=${{ secrets.API_HASH }}" >> local.properties
-          echo "helperBotId=${{ secrets.HELPER_BOT_ID }}" >> local.properties
-          echo "helperBotUsername=${{ secrets.HELPER_BOT_USERNAME }}" >> local.properties
-          echo "sentryDsn=${{ secrets.SENTRY_DSN }}" >> local.properties
-          echo "mapsApiKey=${{ secrets.MAPS_API_KEY }}" >> local.properties
-
-          echo "${{ secrets.GOOGLE_SERVICES_JSON }}" | base64 --decode > TMessagesProj_App/google-services.json
-          echo "${{ secrets.SENTRY_PROPERTIES }}" | base64 --decode > sentry.properties
-          
-      - name: Configure Telegram API
-        env:
-          API_ID: ${{ secrets.TELEGRAM_API_ID }}
-          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
         shell: bash
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_JKS: ${{ secrets.KEYSTORE_JKS }}
         run: |
-          set -eu
+          set -euo pipefail
+          {
+            printf 'storeFile=%s\n' "$GITHUB_WORKSPACE/keystore.jks"
+            printf 'storePassword=%s\n' "$KEYSTORE_PASSWORD"
+            printf 'keyAlias=%s\n' "$KEY_ALIAS"
+            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
+          } >> local.properties
+          printf '%s' "$KEYSTORE_JKS" | base64 --decode > keystore.jks
 
-          test -n "$API_ID"
-          test -n "$API_HASH"
+      - name: Configure Telegram API
+        shell: bash
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+        run: |
+          set -euo pipefail
+          : "${TELEGRAM_API_ID:?Missing TELEGRAM_API_ID repository secret}"
+          : "${TELEGRAM_API_HASH:?Missing TELEGRAM_API_HASH repository secret}"
+          {
+            printf 'apiId=%s\n' "$TELEGRAM_API_ID"
+            printf 'apiHash=%s\n' "$TELEGRAM_API_HASH"
+            printf 'helperBotId=0\nhelperBotUsername=\n'
+            printf 'mapsApiKey=%s\n' "${MAPS_API_KEY:-}"
+          } >> local.properties
 
-          touch local.properties
-
-          printf '\napiId=%s\napiHash=%s\nhelperBotId=0\nhelperBotUsername=\n' \
-            "$API_ID" "$API_HASH" >> local.properties
-            
       - name: Build with Gradle
         run: |
           ./gradlew assembleRelease
           ./gradlew bundlePlay
-          ./gradlew sentryUploadSourceBundlePlay
 
       - name: Attest
         uses: actions/attest@v4
@@ -109,6 +214,18 @@ jobs:
         with:
           name: outputs
           path: TMessagesProj_App/build/outputs
+
+      - name: Upload native build provenance
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-build-provenance
+          path: |
+            native-submodules.txt
+            native-libraries.sha256
+            TMessagesProj/jni/prebuild/build_env.txt
+            TMessagesProj/jni/prebuild/include/RUST_BUNDLE_COMMITS
+            TMessagesProj/jni/prebuild/include/twidget_rust/COMMITS
+          if-no-files-found: error
 
       - name: Upload arm64-v8a build apk
         uses: actions/upload-artifact@v7
