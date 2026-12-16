@@ -13,13 +13,15 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
+
     permissions:
       contents: read
       id-token: write
       attestations: write
       artifact-metadata: write
+
     env:
-      CCACHE_DIR: ${{ runner.temp }}/ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
       CCACHE_HARDLINK: "true"
       CCACHE_NOHASHDIR: "true"
@@ -29,6 +31,7 @@ jobs:
       ABIS: "arm64-v8a armeabi-v7a x86_64 x86"
       JOBS: "3"
       MESON_VERSION: "1.12.0"
+
     steps:
       - uses: actions/checkout@v7
         with:
@@ -50,7 +53,7 @@ jobs:
       - name: Cache ccache data
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/ccache
+          path: ${{ github.workspace }}/.ccache
           key: ${{ runner.os }}-android-ccache-ndk27.3-${{ hashFiles('TMessagesProj/jni/prebuild/build_env.txt') }}
           restore-keys: |
             ${{ runner.os }}-android-ccache-ndk27.3-
@@ -69,6 +72,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
             build-essential \
@@ -92,6 +96,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           : "${SDK_ROOT:?Android SDK path was not provided by setup-android}"
 
@@ -108,6 +113,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           "$HOME/.cargo/bin/rustup" --version
@@ -118,6 +124,7 @@ jobs:
           set -euo pipefail
 
           git submodule status --recursive > native-submodules.txt
+
           if grep -Eq '^[+-U]' native-submodules.txt; then
             cat native-submodules.txt
             echo "ERROR: one or more Git submodules are not at their pinned commits." >&2
@@ -131,11 +138,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           LIB_DIR="TMessagesProj/jni/prebuild/lib"
           LLVM_AR="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+
           test -x "$LLVM_AR"
 
           abis=(arm64-v8a armeabi-v7a x86_64 x86)
+
           libraries=(
             libavcodec.a libavformat.a libavutil.a
             libcrypto.a libssl.a
@@ -149,12 +159,16 @@ jobs:
           for abi in "${abis[@]}"; do
             for library in "${libraries[@]}"; do
               archive="$LIB_DIR/$abi/$library"
-              test -s "$archive" || { echo "Missing archive: $archive" >&2; exit 1; }
+              test -s "$archive" || {
+                echo "Missing archive: $archive" >&2
+                exit 1
+              }
               "$LLVM_AR" t "$archive" >/dev/null
             done
           done
 
           find "$LIB_DIR" -type f -name '*.a' -print0 | sort -z | xargs -0 sha256sum > native-libraries.sha256
+
           echo "Verified ${#abis[@]} ABIs and ${#libraries[@]} required static libraries per ABI."
 
       - name: Configure Gradle
@@ -174,12 +188,14 @@ jobs:
           KEYSTORE_JKS: ${{ secrets.KEYSTORE_JKS }}
         run: |
           set -euo pipefail
+
           {
             printf 'storeFile=%s\n' "$GITHUB_WORKSPACE/keystore.jks"
             printf 'storePassword=%s\n' "$KEYSTORE_PASSWORD"
             printf 'keyAlias=%s\n' "$KEY_ALIAS"
             printf 'keyPassword=%s\n' "$KEY_PASSWORD"
           } >> local.properties
+
           printf '%s' "$KEYSTORE_JKS" | base64 --decode > keystore.jks
 
       - name: Configure Telegram API
@@ -190,8 +206,10 @@ jobs:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: |
           set -euo pipefail
+
           : "${TELEGRAM_API_ID:?Missing TELEGRAM_API_ID repository secret}"
           : "${TELEGRAM_API_HASH:?Missing TELEGRAM_API_HASH repository secret}"
+
           {
             printf 'apiId=%s\n' "$TELEGRAM_API_ID"
             printf 'apiHash=%s\n' "$TELEGRAM_API_HASH"
