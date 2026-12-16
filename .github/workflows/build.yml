@@ -76,7 +76,23 @@ jobs:
 
           echo "${{ secrets.GOOGLE_SERVICES_JSON }}" | base64 --decode > TMessagesProj_App/google-services.json
           echo "${{ secrets.SENTRY_PROPERTIES }}" | base64 --decode > sentry.properties
+          
+      - name: Configure Telegram API
+        env:
+          API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        shell: bash
+        run: |
+          set -eu
 
+          test -n "$API_ID"
+          test -n "$API_HASH"
+
+          touch local.properties
+
+          printf '\napiId=%s\napiHash=%s\nhelperBotId=0\nhelperBotUsername=\n' \
+            "$API_ID" "$API_HASH" >> local.properties
+            
       - name: Build with Gradle
         run: |
           ./gradlew assembleRelease
