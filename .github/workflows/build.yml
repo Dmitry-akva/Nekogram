@@ -51,7 +51,7 @@ jobs:
           ccache --version
 
       - name: Cache ccache data
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ${{ github.workspace }}/.ccache
           key: ${{ runner.os }}-android-ccache-ndk27.3-${{ hashFiles('TMessagesProj/jni/prebuild/build_env.txt') }}
@@ -190,26 +190,7 @@ jobs:
             org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8 -XX:+UseParallelGC
             android.native.buildOutput=verbose
             EOF
-
-      - name: Configure Signing
-        shell: bash
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          KEYSTORE_JKS: ${{ secrets.KEYSTORE_JKS }}
-        run: |
-          set -euo pipefail
-
-          {
-            printf 'storeFile=%s\n' "$GITHUB_WORKSPACE/keystore.jks"
-            printf 'storePassword=%s\n' "$KEYSTORE_PASSWORD"
-            printf 'keyAlias=%s\n' "$KEY_ALIAS"
-            printf 'keyPassword=%s\n' "$KEY_PASSWORD"
-          } >> local.properties
-
-          printf '%s' "$KEYSTORE_JKS" | base64 --decode > keystore.jks
-
+    
       - name: Configure Telegram API
         shell: bash
         env:
