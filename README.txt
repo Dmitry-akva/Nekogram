@@ -1,26 +1,27 @@
-Nekogram — Sentry/analytics removal patch
+Nekogram compile fix
 
-Apply these files over the repository root, preserving their relative paths.
-This patch is based on the uploaded Nekogram-main source archive.
+1) Copy TMessagesProj/build.gradle over the same file in your local GitHub Desktop clone.
+   This restores hiddenapibypass 6.2 because EditTextBoldCursor.java still calls
+   HiddenApiBypass.getDeclaredMethod() for TextView.canUndo()/canRedo(). Removing
+   that dependency was incorrect.
 
-Changed files:
-- TMessagesProj/build.gradle
-- TMessagesProj/src/main/java/tw/nekomimi/nekogram/Extra.java
-- TMessagesProj/src/main/java/tw/nekomimi/nekogram/helpers/AnalyticsHelper.java
-- TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoExperimentalSettingsActivity.java
-- TMessagesProj/src/main/java/tw/nekomimi/nekogram/helpers/SettingsHelper.java
-- TMessagesProj/src/main/AndroidManifest.xml
-- .gitignore
-- Four generated release/play baseline profile files (Sentry profile entries removed)
+2) DELETE these two obsolete files from your local repository:
+   TMessagesProj/src/main/java/tw/nekomimi/nekogram/helpers/PushHelper.java
+   TMessagesProj/src/main/java/tw/nekomimi/nekogram/helpers/RegDateHelper.java
 
-The patch removes the Sentry Android SDK dependency, SENTRY_DSN BuildConfig fields,
-Sentry initialization/capture/breadcrumb calls, report-ID UI/deep link, and obsolete
-Sentry manifest merge directives. Firebase Analytics dependency and calls through
-AnalyticsHelper are also removed. Firebase Messaging is not removed.
+   The consolidated source has removed their feature entry points and no longer
+   references either class. When copying a ZIP over an existing repository, files
+   absent from the ZIP are NOT deleted automatically. These stale files remained
+   and caused the compiler errors shown in the GitHub Actions log.
 
-The root Gradle Sentry plugin, app-module Sentry plugin/configuration, and Sentry
-workflow secrets/upload step were already absent from the current public main branch
-when checked; they are intentionally not overwritten by this patch.
+3) In GitHub Desktop, verify the Changes tab shows:
+   - Modified: TMessagesProj/build.gradle
+   - Deleted: PushHelper.java
+   - Deleted: RegDateHelper.java
+   No other files need to be changed for the six reported compiler errors.
 
-After applying, verify the branch you build contains the patch. This patch does not
-remove Firebase Messaging, Google Play Services, or other unrelated integrations.
+4) Commit and Push to main, then run the Build workflow.
+
+This patch addresses the six compilation errors in the supplied log. It does not
+claim that the entire APK startup issue is fixed or that a subsequent build is
+otherwise guaranteed to pass.
