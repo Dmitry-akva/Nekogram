@@ -38,7 +38,6 @@ import java.util.List;
 import java.util.Locale;
 
 import tw.nekomimi.nekogram.accessibility.AccessibilitySettingsActivity;
-import tw.nekomimi.nekogram.helpers.CloudSettingsHelper;
 import tw.nekomimi.nekogram.helpers.PasscodeHelper;
 import tw.nekomimi.nekogram.helpers.remote.ConfigHelper;
 
@@ -136,10 +135,6 @@ public class NekoSettingsActivity extends BaseNekoSettingsActivity {
                 search(editText.getText().toString());
             }
         });
-        var syncItem = menu.addItem(1, R.drawable.cloud_sync);
-        syncItem.setContentDescription(LocaleController.getString(R.string.CloudConfig));
-        CloudSettingsHelper.getInstance().addItems(this, syncItem);
-
         return fragmentView;
     }
 

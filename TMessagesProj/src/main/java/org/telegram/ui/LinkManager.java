@@ -231,7 +231,7 @@ public class LinkManager {
             return handleSettings(segments.subList(1, segments.size()));
 
         if ("update".equals(first) || "upgrade".equals(first)) {
-            activity.checkAppUpdate(true, progress);
+            // Legacy Neko update links are intentionally disabled.
             return true;
         }
 

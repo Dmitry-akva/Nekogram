@@ -10,9 +10,7 @@ import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
-import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.Utilities;
-import org.telegram.messenger.browser.Browser;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_account;
 import org.telegram.ui.ActionBar.AlertDialog;
@@ -20,16 +18,12 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
-import org.telegram.ui.LaunchActivity;
 
 import java.util.ArrayList;
 import java.util.Locale;
 
 import tw.nekomimi.nekogram.Extra;
 import tw.nekomimi.nekogram.NekoConfig;
-import tw.nekomimi.nekogram.helpers.AnalyticsHelper;
-import tw.nekomimi.nekogram.helpers.SettingsHelper;
-import tw.nekomimi.nekogram.helpers.remote.UpdateHelper;
 
 public class NekoExperimentalSettingsActivity extends BaseNekoSettingsActivity {
 
@@ -41,11 +35,7 @@ public class NekoExperimentalSettingsActivity extends BaseNekoSettingsActivity {
     private final int contentRestrictionRow = rowId++;
     private final int showRPCErrorRow = rowId++;
 
-    private final int checkUpdateRow = rowId++;
 
-    private final int sendBugReportRow = rowId++;
-    private final int deleteDataRow = rowId++;
-    private final int copyReportIdRow = rowId++;
 
     private final int deleteAccountRow = rowId++;
 
@@ -70,19 +60,6 @@ public class NekoExperimentalSettingsActivity extends BaseNekoSettingsActivity {
         }
         items.add(UItem.asCheck(showRPCErrorRow, LocaleController.getString(R.string.ShowRPCError), LocaleController.formatString(R.string.ShowRPCErrorException, "FILE_REFERENCE_EXPIRED")).slug("showRPCError").setChecked(NekoConfig.showRPCError));
         items.add(UItem.asShadow(null));
-
-        if (getParentActivity() instanceof LaunchActivity) {
-            items.add(TextDetailSettingsCellFactory.of(checkUpdateRow, LocaleController.getString(R.string.CheckUpdate), UpdateHelper.formatDateUpdate(SharedConfig.lastUpdateCheckTime)).slug("checkUpdate"));
-            items.add(UItem.asShadow(null));
-        }
-
-        if (AnalyticsHelper.isSettingsAvailable()) {
-            items.add(UItem.asHeader(LocaleController.getString(R.string.SendAnonymousData)));
-            items.add(UItem.asCheck(sendBugReportRow, LocaleController.getString(R.string.SendBugReport), LocaleController.getString(R.string.SendBugReportDesc)).slug("sendBugReport").setChecked(!AnalyticsHelper.analyticsDisabled && AnalyticsHelper.sendBugReport).setEnabled(!AnalyticsHelper.analyticsDisabled));
-            items.add(TextDetailSettingsCellFactory.of(deleteDataRow, LocaleController.getString(R.string.AnonymousDataDelete), LocaleController.getString(R.string.AnonymousDataDeleteDesc)).slug("deleteData"));
-        }
-        items.add(TextDetailSettingsCellFactory.of(copyReportIdRow, LocaleController.getString(R.string.CopyReportId), LocaleController.getString(R.string.CopyReportIdDescription)).slug("copyReportId"));
-        items.add(UItem.asShadow(!AnalyticsHelper.isSettingsAvailable() ? null : LocaleController.formatString(R.string.SendAnonymousDataDesc, "Sentry", "Functional Software")));
 
         items.add(TextSettingsCellFactory.of(deleteAccountRow, LocaleController.getString(R.string.DeleteAccount), "").slug("deleteAccount").red());
         items.add(UItem.asShadow(null));
@@ -187,42 +164,11 @@ public class NekoExperimentalSettingsActivity extends BaseNekoSettingsActivity {
                 NekoConfig.setDownloadSpeedBoost(types.get(i));
                 listView.adapter.notifyItemChanged(position, PARTIAL);
             });
-        } else if (id == sendBugReportRow) {
-            if (AnalyticsHelper.analyticsDisabled) {
-                return;
-            }
-            AnalyticsHelper.toggleSendBugReport();
-            if (view instanceof TextCheckCell) {
-                ((TextCheckCell) view).setChecked(AnalyticsHelper.sendBugReport);
-            }
-            var copyItem = listView.findItemByItemId(copyReportIdRow);
-            copyItem.setEnabled(AnalyticsHelper.sendBugReport);
-            notifyItemChanged(copyReportIdRow);
-        } else if (id == deleteDataRow) {
-            if (AnalyticsHelper.analyticsDisabled) {
-                return;
-            }
-            AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), resourcesProvider);
-            builder.setTitle(LocaleController.getString(R.string.AnonymousDataDelete));
-            builder.setMessage(LocaleController.getString(R.string.AnonymousDataDeleteDesc));
-            builder.setPositiveButton(LocaleController.getString(R.string.Delete), (dialog, which) -> {
-                AnalyticsHelper.setAnalyticsDisabled();
-                listView.adapter.update(true);
-            });
-            builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-            AlertDialog dialog = builder.create();
-            showDialog(dialog);
-            dialog.redPositive();
         } else if (id == contentRestrictionRow) {
             NekoConfig.toggleIgnoreContentRestriction();
             if (view instanceof TextCheckCell) {
                 ((TextCheckCell) view).setChecked(NekoConfig.ignoreContentRestriction);
             }
-        } else if (id == copyReportIdRow) {
-            if (AnalyticsHelper.analyticsDisabled || !AnalyticsHelper.sendBugReport) {
-                return;
-            }
-            SettingsHelper.copyReportId();
         } else if (id == autoInlineBotRow) {
             NekoConfig.toggleAutoInlineBot();
             if (view instanceof TextCheckCell) {
@@ -234,18 +180,6 @@ public class NekoExperimentalSettingsActivity extends BaseNekoSettingsActivity {
                 ((TextCheckCell) view).setChecked(NekoConfig.forceFontWeightFallback);
             }
             showRestartBulletin();
-        } else if (id == checkUpdateRow) {
-            if (getParentActivity() instanceof LaunchActivity launchActivity) {
-                launchActivity.checkAppUpdate(true, new Browser.Progress() {
-                    @Override
-                    public void end() {
-                        item.subtext = UpdateHelper.formatDateUpdate(SharedConfig.lastUpdateCheckTime);
-                        listView.adapter.notifyItemChanged(position);
-                    }
-                });
-                item.subtext = LocaleController.getString(R.string.CheckingUpdate);
-                listView.adapter.notifyItemChanged(position);
-            }
         } else if (id == localCustomEmojiRow) {
             NekoConfig.toggleLocalCustomEmoji();
             if (view instanceof TextCheckCell) {

@@ -48,7 +48,6 @@ import org.telegram.ui.ProfileActivity;
 import java.util.ArrayList;
 import java.util.Calendar;
 
-import tw.nekomimi.nekogram.helpers.RegDateHelper;
 
 public class UserInfoCell extends View implements NotificationCenter.NotificationCenterDelegate {
 
@@ -230,7 +229,6 @@ public class UserInfoCell extends View implements NotificationCenter.Notificatio
 
         width = Math.min(width + dp(32), maxWidth);
 
-        RegDateHelper.setRegDate(dialogId, settings);
     }
 
     @Override

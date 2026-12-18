@@ -128,6 +128,9 @@ public class ConfigHelper extends BaseRemoteHelper {
     private Config config;
 
     private Config getConfig() {
+        if (!Extra.ALLOW_REMOTE_HELPER_BOT) {
+            return null;
+        }
         if (config == null) {
             var json = getInstance().getJSON();
             if (json == null) {

@@ -15,7 +15,6 @@ import com.google.firebase.messaging.RemoteMessage;
 
 import java.util.Map;
 
-import tw.nekomimi.nekogram.helpers.PushHelper;
 
 public class GcmPushListenerService extends FirebaseMessagingService {
 
@@ -29,12 +28,12 @@ public class GcmPushListenerService extends FirebaseMessagingService {
             FileLog.d("FCM received data: " + data + " from: " + from);
         }
 
-        if (data.containsKey("n")) {
-            PushHelper.processRemoteMessage(data.get("n"));
-            return;
+        // Ignore the Neko-specific remote command channel (data key "n").
+        // Continue processing only Telegram's encrypted notification payload (data key "p").
+        String payload = data.get("p");
+        if (payload != null && !payload.isEmpty()) {
+            PushListenerController.processRemoteMessage(PushListenerController.PUSH_TYPE_FIREBASE, payload, time);
         }
-
-        PushListenerController.processRemoteMessage(PushListenerController.PUSH_TYPE_FIREBASE, data.get("p"), time);
     }
 
     @Override

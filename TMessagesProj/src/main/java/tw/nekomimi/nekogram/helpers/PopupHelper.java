@@ -95,16 +95,6 @@ public class PopupHelper {
             DatacenterPopupWrapper.fillDcItems(swipeBack, options::closeSwipeback);
             options.add(R.drawable.msg_satellite, LocaleController.getString(R.string.DatacenterStatusShort), UserHelper.formatDCString(dc), () -> options.openSwipeback(swipeBack));
         }
-        if (userId != 0) {
-            options.add(R.drawable.msg_calendar, LocaleController.getString(R.string.RegistrationDate), null);
-            var subItem = options.getLast();
-            subItem.setClickable(false);
-            var regDate = RegDateHelper.getRegDate(userId);
-            subItem.setAnimatedSubtext(regDate != null ? RegDateHelper.formatRegDate(regDate, null) : LocaleController.getString(R.string.Loading), false);
-            if (regDate == null) {
-                RegDateHelper.getRegDate(userId, (date, error) -> subItem.setAnimatedSubtext(RegDateHelper.formatRegDate(date, error), true));
-            }
-        }
         if (did != 0) {
             options.add(R.drawable.msg_stories_caption, LocaleController.getString(R.string.ViewAsJson), () -> {
                 var messagesController = fragment.getMessagesController();

@@ -12,12 +12,9 @@ import org.telegram.messenger.ApplicationLoader;
 import org.telegram.ui.ActionBar.Theme;
 
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
 
-import tw.nekomimi.nekogram.helpers.AnalyticsHelper;
-import tw.nekomimi.nekogram.helpers.CloudSettingsHelper;
 import tw.nekomimi.nekogram.helpers.LensHelper;
 import tw.nekomimi.nekogram.translator.Translator;
 import tw.nekomimi.nekogram.translator.TranslatorApps;
@@ -153,13 +150,6 @@ public class NekoConfig {
     public static int userMcc = 0;
 
     private static final SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("nekoconfig", Activity.MODE_PRIVATE);
-    private static final SharedPreferences.OnSharedPreferenceChangeListener listener = (preferences, key) -> {
-        var map = new HashMap<String, String>(1);
-        map.put("key", key);
-        AnalyticsHelper.trackEvent("neko_config_changed", map);
-
-        CloudSettingsHelper.getInstance().doAutoSync();
-    };
     private static boolean configLoaded;
 
     static {
@@ -257,7 +247,6 @@ public class NekoConfig {
 
             TranslatorApps.loadTranslatorAppsAsync();
             LensHelper.checkLensSupportAsync();
-            preferences.registerOnSharedPreferenceChangeListener(listener);
 
             configLoaded = true;
         }
@@ -522,7 +511,6 @@ public class NekoConfig {
             throw new IllegalStateException("INVALID_BACKUP");
         }
         var object = map.getAsJsonObject();
-        preferences.unregisterOnSharedPreferenceChangeListener(listener);
         var editor = preferences.edit();
         editor.clear();
         if (object.has("cameraInVideoMessages")) {

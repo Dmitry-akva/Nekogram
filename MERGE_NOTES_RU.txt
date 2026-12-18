@@ -1,0 +1,51 @@
+NEKOGRAM — MERGED SOURCE ARCHIVE
+
+Purpose
+This ZIP combines the uploaded Nekogram-main source snapshot with the fixes already
+made in the public main branch and the earlier prepared hardening changes.
+
+Preserved from the public main branch checked on 2026-12-17:
+- .github/workflows/build.yml: ubuntu-24.04; workspace-based ccache path; actions/cache@v5;
+  recursive submodule checkout; test262-only missing-submodule allowance;
+  Gradle heap 6 GB / two workers; TELEGRAM_API_ID and TELEGRAM_API_HASH secrets;
+  no keystore secrets; APK release signing falls back to Gradle's debug signing config.
+- TMessagesProj_App/build.gradle: Google Services and Sentry Gradle plugins absent;
+  debug signing fallback retained.
+- AnalyticsHelper.java: current public-main local-only implementation retained.
+
+Earlier prepared hardening changes included:
+- Sentry SDK / Firebase Analytics / Firebase App Indexing dependencies and configuration removed.
+- Analytics/bug-report controls, Report ID action and Sentry manifest entries removed.
+- Neko helper-bot remote config and remote-command paths disabled.
+- Neko automatic updater paths removed.
+- Registration metadata upload and cloud settings export paths removed.
+- Third-party Telegram ID lookup bots removed.
+- Sponsored-message / Neko news-ad / video-ad display paths disabled.
+- Unused hidden-API bypass dependency removed.
+- Release workflow no longer uploads APKs to a third-party Telegram bot; it publishes GitHub Releases only.
+
+Important limitations
+1. This is a source ZIP, not a Git clone. It contains no .git directory and cannot encode
+   Git submodule gitlink metadata. The .gitmodules file is retained. The GitHub Actions
+   workflow uses checkout with submodules: recursive, so build from the repository should
+   fetch pinned submodules. Do not delete or replace the existing Git submodule entries in
+   the GitHub repository by uploading this ZIP as a wholesale repository replacement.
+2. The uploaded source archive did not include submodule working-tree contents. The same
+   submodules must be fetched by Git checkout; this ZIP is not a standalone native-source
+   bundle.
+3. This archive has not been built in this environment. It preserves the last successful
+   CI build configuration, but it does not prove that the app now starts on Android.
+   Startup must be checked on-device and diagnosed with Android logcat if it still crashes.
+4. Firebase Messaging is retained for standard Telegram push. Since this build workflow does
+   not inject a Firebase google-services.json, push notification initialization may remain
+   unavailable. This is separate from Firebase Analytics, which is removed.
+5. Release APKs use the runner's debug signing fallback because no private release keystore
+   is configured. Android permits manual installation, but later builds may have a different
+   debug key and therefore may require uninstalling the previous build first.
+
+Required GitHub repository secrets for the current Build workflow:
+- TELEGRAM_API_ID
+- TELEGRAM_API_HASH
+Optional:
+- MAPS_API_KEY
+No KEYSTORE_* or SENTRY_* secrets are required by this workflow.

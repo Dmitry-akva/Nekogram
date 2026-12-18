@@ -12,6 +12,7 @@ dependencies {
     baselineProfile project(':baselineprofile')
 }
 
+
 android {
     defaultConfig.applicationId = APP_PACKAGE
 

@@ -1,4 +1,3 @@
-
 package tw.nekomimi.nekogram.helpers;
 
 import android.app.Application;
@@ -18,7 +17,6 @@ public class AnalyticsHelper {
     public static boolean analyticsDisabled = true;
 
     public static String userId = null;
-
     /**
      * Initialize local analytics settings.
      * Firebase Analytics and Sentry are intentionally disabled.
@@ -32,7 +30,6 @@ public class AnalyticsHelper {
         analyticsDisabled = true;
         sendBugReport = false;
         userId = null;
-
         preferences.edit()
                 .putBoolean("analyticsDisabled", true)
                 .putBoolean("sendBugReport", false)
@@ -49,7 +46,6 @@ public class AnalyticsHelper {
             FileLog.e(e);
         }
     }
-
     /**
      * Fragment lifecycle tracking is disabled.
      */
@@ -69,7 +65,6 @@ public class AnalyticsHelper {
     ) {
         // No remote analytics.
     }
-
     /**
      * Hide analytics settings from the interface.
      */
@@ -89,7 +84,6 @@ public class AnalyticsHelper {
                     .apply();
         }
     }
-
     /**
      * Bug reports cannot be enabled.
      */

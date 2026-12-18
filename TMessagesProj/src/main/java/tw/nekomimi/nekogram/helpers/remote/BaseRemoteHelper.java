@@ -10,12 +10,9 @@ import com.google.gson.annotations.Expose;
 import com.google.gson.annotations.SerializedName;
 
 import org.telegram.messenger.ApplicationLoader;
-import org.telegram.messenger.BuildConfig;
 import org.telegram.messenger.FileLoader;
-import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.MessagesStorage;
-import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
@@ -26,7 +23,6 @@ import java.util.Collections;
 import java.util.List;
 
 import tw.nekomimi.nekogram.Extra;
-import tw.nekomimi.nekogram.NekoConfig;
 import tw.nekomimi.nekogram.helpers.InlineBotHelper;
 
 public abstract class BaseRemoteHelper {
@@ -60,16 +56,8 @@ public abstract class BaseRemoteHelper {
     abstract protected String getRequestParams();
 
     public static String getRequestExtra() {
-        return " " +
-                BuildConfig.VERSION_CODE +
-                " " +
-                BuildConfig.BUILD_TYPE +
-                " " +
-                LocaleController.getSystemLocaleStringIso639() +
-                " " +
-                NekoConfig.userMcc +
-                " " +
-                SharedConfig.pushString;
+        // No helper-service metadata (SIM MCC, locale, or FCM token) is appended.
+        return "";
     }
 
     protected String getJSON() {

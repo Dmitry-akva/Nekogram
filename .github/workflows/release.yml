@@ -10,6 +10,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     secrets: inherit
     permissions:
+      contents: read
       id-token: write
       attestations: write
       artifact-metadata: write
@@ -28,18 +29,22 @@ jobs:
       - name: Display downloaded files
         run: ls -R
 
-      - name: Release
-        uses: softprops/action-gh-release@v3
-        with:
-          files: |
-            apk/**/*.apk
-            bundle/**/*.aab
-
-      - name: Upload to Telegram
-        uses: nekogram/upload-with-mtcute@96ee056904a52e61d73e87d8a82f800219c4fc2c
-        with:
-          api-id: ${{ secrets.API_ID }}
-          api-hash: ${{ secrets.API_HASH }}
-          bot-token: ${{ secrets.RELEASE_BOT_TOKEN }}
-          chat-id: ${{ secrets.RELEASE_CHANNEL_ID }}
-          files: apk/**/*.apk
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          assets=(apk/**/*.apk bundle/**/*.aab)
+          if ((${#assets[@]} == 0)); then
+            echo "No APK/AAB assets were downloaded." >&2
+            exit 1
+          fi
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$TAG_NAME" "${assets[@]}" --generate-notes
+          fi

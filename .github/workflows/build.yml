@@ -19,7 +19,6 @@ jobs:
       id-token: write
       attestations: write
       artifact-metadata: write
-
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
@@ -37,7 +36,6 @@ jobs:
         with:
           submodules: 'recursive'
           persist-credentials: false
-
       - name: Set up JDK 25
         uses: actions/setup-java@v6
         with:
@@ -49,7 +47,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y ccache
           ccache --version
-
       - name: Cache ccache data
         uses: actions/cache@v5
         with:
@@ -62,7 +59,6 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: false
-
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
@@ -72,7 +68,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
             build-essential \
@@ -86,7 +81,6 @@ jobs:
             python3-venv \
             curl \
             zlib1g-dev
-
           python3 -m venv "$RUNNER_TEMP/meson-venv"
           "$RUNNER_TEMP/meson-venv/bin/pip" install --disable-pip-version-check "meson==$MESON_VERSION"
           echo "$RUNNER_TEMP/meson-venv/bin" >> "$GITHUB_PATH"
@@ -96,13 +90,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           : "${SDK_ROOT:?Android SDK path was not provided by setup-android}"
 
           test -x "$SDK_ROOT/cmake/3.22.1/bin/cmake"
           test -x "$SDK_ROOT/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
-
           {
             printf 'ANDROID_SDK_ROOT=%s\n' "$SDK_ROOT"
             printf 'ANDROID_NDK_HOME=%s/ndk/%s\n' "$SDK_ROOT" "$NDK_VERSION"
@@ -113,7 +105,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           "$HOME/.cargo/bin/rustup" --version
@@ -124,7 +115,6 @@ jobs:
           set -euo pipefail
 
           git submodule status --recursive > native-submodules.txt
-
           bad_submodules="$(awk '
             /^[+U]/ { print; next }
             /^-/ && $2 !~ /\/test262$/ { print }
@@ -137,7 +127,6 @@ jobs:
           fi
 
           echo "All required submodules are at their pinned commits."
-
           chmod +x TMessagesProj/jni/prebuild/*.sh
           bash TMessagesProj/jni/prebuild/build_all.sh
 
@@ -152,7 +141,6 @@ jobs:
           test -x "$LLVM_AR"
 
           abis=(arm64-v8a armeabi-v7a x86_64 x86)
-
           libraries=(
             libavcodec.a libavformat.a libavutil.a
             libcrypto.a libssl.a
@@ -162,7 +150,6 @@ jobs:
             libtde2e.a libtdutils.a
             libtgrust.a libtwidget_rust.a
           )
-
           for abi in "${abis[@]}"; do
             for library in "${libraries[@]}"; do
               archive="$LIB_DIR/$abi/$library"
@@ -175,14 +162,13 @@ jobs:
           done
 
           find "$LIB_DIR" -type f -name '*.a' -print0 | sort -z | xargs -0 sha256sum > native-libraries.sha256
-
           echo "Verified ${#abis[@]} ABIs and ${#libraries[@]} required static libraries per ABI."
 
       - name: Configure Gradle
         shell: bash
         run: |
             mkdir -p ~/.gradle
-  
+
             cat >> ~/.gradle/gradle.properties <<'EOF'
             org.gradle.caching=true
             org.gradle.parallel=false
@@ -190,7 +176,7 @@ jobs:
             org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8 -XX:+UseParallelGC
             android.native.buildOutput=verbose
             EOF
-    
+
       - name: Configure Telegram API
         shell: bash
         env:
@@ -199,7 +185,6 @@ jobs:
           MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: |
           set -euo pipefail
-
           : "${TELEGRAM_API_ID:?Missing TELEGRAM_API_ID repository secret}"
           : "${TELEGRAM_API_HASH:?Missing TELEGRAM_API_HASH repository secret}"
 
@@ -209,7 +194,6 @@ jobs:
             printf 'helperBotId=0\nhelperBotUsername=\n'
             printf 'mapsApiKey=%s\n' "${MAPS_API_KEY:-}"
           } >> local.properties
-
       - name: Build with Gradle
         run: |
           ./gradlew assembleRelease
@@ -225,7 +209,6 @@ jobs:
         with:
           name: outputs
           path: TMessagesProj_App/build/outputs
-
       - name: Upload native build provenance
         uses: actions/upload-artifact@v7
         with:
@@ -237,7 +220,6 @@ jobs:
             TMessagesProj/jni/prebuild/include/RUST_BUNDLE_COMMITS
             TMessagesProj/jni/prebuild/include/twidget_rust/COMMITS
           if-no-files-found: error
-
       - name: Upload arm64-v8a build apk
         uses: actions/upload-artifact@v7
         with:
@@ -249,7 +231,6 @@ jobs:
         with:
           path: TMessagesProj_App/build/outputs/apk/release/*-armeabi-v7a.apk
           archive: false
-
       - name: Upload universal build apk
         uses: actions/upload-artifact@v7
         with:
@@ -261,7 +242,6 @@ jobs:
         with:
           path: TMessagesProj_App/build/outputs/apk/release/*-x86.apk
           archive: false
-
       - name: Upload x86_64 build apk
         uses: actions/upload-artifact@v7
         with:

@@ -19,7 +19,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 
-import tw.nekomimi.nekogram.helpers.remote.UpdateHelper;
 
 public class FileRefController extends BaseController {
 
@@ -456,8 +455,6 @@ public class FileRefController extends BaseController {
                 cacheKey = "recent";
             } else if ("fav".equals(string)) {
                 cacheKey = "fav";
-            } else if ("update".equals(string)) {
-                cacheKey = "update";
             } else if ("speech_model".equals(string)) { // [DICTATION] the speech models' list
                 cacheKey = "speech_model";
             }
@@ -650,16 +647,6 @@ public class FileRefController extends BaseController {
                     getConnectionsManager().sendRequest(req, (response, error) -> broadcastWaitersData(favStickersWaiter, response, error));
                 }
                 favStickersWaiter.add(new Waiter(locationKey, parentKey));
-            } else if ("update".equals(string)) {
-                UpdateHelper.getInstance().checkNewVersionAvailable((response, error) -> {
-                    if (error != null) {
-                        TLRPC.TL_error error1 = new TLRPC.TL_error();
-                        error1.text = error;
-                        onRequestComplete(locationKey, parentKey, response, error1, true, false);
-                    } else {
-                        onRequestComplete(locationKey, parentKey, response, null, true, false);
-                    }
-                });
             } else if ("speech_model".equals(string)) {
                 // [DICTATION] a speech model (or the VAD) from messages.getTranscriptionModels: the list again, fresh references
                 TLRPC.TL_messages_getTranscriptionModels req = new TLRPC.TL_messages_getTranscriptionModels();
@@ -1273,40 +1260,6 @@ public class FileRefController extends BaseController {
                     bots.bots = newBotsList;
                     getMediaDataController().processLoadedMenuBots(bots, bots.hash, (int) (System.currentTimeMillis() / 1000), false);
                 }
-            } else if (response instanceof TLRPC.TL_help_appUpdate) {
-                TLRPC.TL_help_appUpdate appUpdate = (TLRPC.TL_help_appUpdate) response;
-                try {
-                    SharedConfig.pendingAppUpdate = appUpdate;
-                    SharedConfig.saveConfig();
-                } catch (Exception e) {
-                    FileLog.e(e);
-                }
-                try {
-                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.appUpdateAvailable);
-                } catch (Exception e) {
-                    FileLog.e(e);
-                }
-                try {
-                    if (appUpdate.document != null) {
-                        result = appUpdate.document.file_reference;
-                        TLRPC.TL_inputDocumentFileLocation location = new TLRPC.TL_inputDocumentFileLocation();
-                        location.id = appUpdate.document.id;
-                        location.access_hash = appUpdate.document.access_hash;
-                        location.file_reference = appUpdate.document.file_reference;
-                        location.thumb_size = "";
-                        locationReplacement = new TLRPC.InputFileLocation[1];
-                        locationReplacement[0] = location;
-                    }
-                } catch (Exception e) {
-                    result = null;
-                    FileLog.e(e);
-                }
-                if (result == null) {
-                    result = getFileReference(appUpdate.document, null, requester.location, needReplacement, locationReplacement);
-                }
-                if (result == null) {
-                    result = getFileReference(appUpdate.sticker, null, requester.location, needReplacement, locationReplacement);
-                }
             } else if (response instanceof TLRPC.TL_messages_webPage) {
                 TLRPC.TL_messages_webPage res = (TLRPC.TL_messages_webPage) response;
                 getMessagesController().putChats(res.chats, false);
@@ -1633,40 +1586,6 @@ public class FileRefController extends BaseController {
                 if (result != null) {
                     break;
                 }
-            }
-        } else if (response instanceof TLRPC.TL_help_appUpdate) {
-            TLRPC.TL_help_appUpdate appUpdate = (TLRPC.TL_help_appUpdate) response;
-            try {
-                SharedConfig.pendingAppUpdate = appUpdate;
-                SharedConfig.saveConfig();
-            } catch (Exception e) {
-                FileLog.e(e);
-            }
-            try {
-                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.appUpdateAvailable);
-            } catch (Exception e) {
-                FileLog.e(e);
-            }
-            try {
-                if (appUpdate.document != null) {
-                    result = appUpdate.document.file_reference;
-                    TLRPC.TL_inputDocumentFileLocation location2 = new TLRPC.TL_inputDocumentFileLocation();
-                    location2.id = appUpdate.document.id;
-                    location2.access_hash = appUpdate.document.access_hash;
-                    location2.file_reference = appUpdate.document.file_reference;
-                    location2.thumb_size = "";
-                    locationReplacement = new TLRPC.InputFileLocation[1];
-                    locationReplacement[0] = location2;
-                }
-            } catch (Exception e) {
-                result = null;
-                FileLog.e(e);
-            }
-            if (result == null) {
-                result = getFileReference(appUpdate.document, null, location, needReplacement, locationReplacement);
-            }
-            if (result == null) {
-                result = getFileReference(appUpdate.sticker, null, location, needReplacement, locationReplacement);
             }
         } else if (response instanceof TLRPC.TL_messages_webPage) {
             TLRPC.TL_messages_webPage res = (TLRPC.TL_messages_webPage) response;
@@ -2070,8 +1989,6 @@ public class FileRefController extends BaseController {
                 cacheKey = "recent";
             } else if ("fav".equals(string)) {
                 cacheKey = "fav";
-            } else if ("update".equals(string)) {
-                cacheKey = "update";
             } else if ("speech_model".equals(string)) { // [DICTATION] the speech models' list
                 cacheKey = "speech_model";
             }
