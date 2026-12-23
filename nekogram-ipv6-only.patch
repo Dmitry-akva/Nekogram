@@ -1,0 +1,887 @@
+--- a/TMessagesProj/jni/tgnet/Connection.cpp
++++ b/TMessagesProj/jni/tgnet/Connection.cpp
+@@ -294,8 +294,9 @@
+     connectionState = TcpConnectionStageConnecting;
+     isMediaConnection = false;
+     uint8_t strategy = ConnectionsManager::getInstance(currentDatacenter->instanceNum).getIpStratagy();
++    const bool strictIpv6 = strategy == USE_IPV6_STRICT;
+     uint32_t ipv6;
+-    if (strategy == USE_IPV6_ONLY) {
++    if (strategy == USE_IPV6_ONLY || strictIpv6) {
+         ipv6 = TcpAddressFlagIpv6;
+     } else if (strategy == USE_IPV4_IPV6_RANDOM) {
+         if (ConnectionsManager::getInstance(currentDatacenter->instanceNum).lastProtocolUsefullData) {
+@@ -315,15 +316,15 @@
+     uint32_t isStatic = connectionType == ConnectionTypeProxy || !ConnectionsManager::getInstance(currentDatacenter->instanceNum).proxyAddress.empty() ? TcpAddressFlagStatic : 0;
+     TcpAddress *tcpAddress = nullptr;
+     if (isMediaConnectionType(connectionType)) {
+-        currentAddressFlags = TcpAddressFlagDownload | isStatic;
++        currentAddressFlags = TcpAddressFlagDownload | isStatic | (strictIpv6 ? TcpAddressFlagIpv6 : 0);
+         tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags | ipv6);
+         if (tcpAddress == nullptr) {
+-            currentAddressFlags = isStatic;
++            currentAddressFlags = isStatic | (strictIpv6 ? TcpAddressFlagIpv6 : 0);
+             tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags | ipv6);
+         } else {
+             isMediaConnection = true;
+         }
+-        if (tcpAddress == nullptr && ipv6) {
++        if (tcpAddress == nullptr && ipv6 && !strictIpv6) {
+             ipv6 = 0;
+             currentAddressFlags = TcpAddressFlagDownload | isStatic;
+             tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags);
+@@ -335,13 +336,18 @@
+             }
+         }
+     } else if (connectionType == ConnectionTypeTemp) {
+-        currentAddressFlags = TcpAddressFlagTemp;
+-        tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags);
+-        ipv6 = 0;
+-    } else {
+-        currentAddressFlags = isStatic;
++        if (strictIpv6) {
++            currentAddressFlags = isStatic | TcpAddressFlagIpv6;
++            tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags);
++        } else {
++            currentAddressFlags = TcpAddressFlagTemp;
++            tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags);
++            ipv6 = 0;
++        }
++    } else {
++        currentAddressFlags = isStatic | (strictIpv6 ? TcpAddressFlagIpv6 : 0);
+         tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags | ipv6);
+-        if (tcpAddress == nullptr && ipv6) {
++        if (tcpAddress == nullptr && ipv6 && !strictIpv6) {
+             ipv6 = 0;
+             tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags);
+         }
+@@ -415,6 +421,10 @@
+ 
+ bool Connection::isSuspended() {
+     return connectionState == TcpConnectionStageSuspended;
++}
++
++bool Connection::isActive() {
++    return connectionState == TcpConnectionStageConnecting || connectionState == TcpConnectionStageReconnecting || connectionState == TcpConnectionStageConnected;
+ }
+ 
+ bool Connection::isMediaConnectionType(ConnectionType type) {
+--- a/TMessagesProj/jni/tgnet/Connection.h
++++ b/TMessagesProj/jni/tgnet/Connection.h
+@@ -41,6 +41,8 @@
+     int8_t getConnectionNum();
+     Datacenter *getDatacenter();
+     bool isSuspended();
++    bool isActive();
++    void reconnect();
+     static bool isMediaConnectionType(ConnectionType type);
+ 
+ protected:
+@@ -49,7 +51,6 @@
+     void onDisconnected(int32_t reason, int32_t error) override;
+     void onConnected() override;
+     bool hasPendingRequests() override;
+-    void reconnect();
+ 
+ private:
+ 
+--- a/TMessagesProj/jni/tgnet/ConnectionSocket.cpp
++++ b/TMessagesProj/jni/tgnet/ConnectionSocket.cpp
+@@ -119,6 +119,11 @@
+             continueCheckAddress = true;
+             if (LOGS_ENABLED) DEBUG_D("connection(%p) not ipv4 address %s", this, proxyAddress->c_str());
+         } else {
++            if (ConnectionsManager::getInstance(instanceNum).getIpStratagy() == USE_IPV6_STRICT) {
++                if (LOGS_ENABLED) DEBUG_E("connection(%p) IPv4 proxy address rejected in strict IPv6 mode", this);
++                closeSocket(1, -1);
++                return;
++            }
+             ipv6 = false;
+             continueCheckAddress = false;
+         }
+@@ -127,6 +132,12 @@
+                 continueCheckAddress = true;
+                 if (LOGS_ENABLED) DEBUG_D("connection(%p) not ipv6 address %s", this, proxyAddress->c_str());
+             } else {
++                if (ConnectionsManager::getInstance(instanceNum).getIpStratagy() == USE_IPV6_STRICT
++                        && IN6_IS_ADDR_V4MAPPED(&socketAddress6.sin6_addr)) {
++                    if (LOGS_ENABLED) DEBUG_E("connection(%p) IPv4-mapped proxy endpoint rejected in strict IPv6 mode", this);
++                    closeSocket(1, -1);
++                    return;
++                }
+                 ipv6 = true;
+                 continueCheckAddress = false;
+             }
+@@ -136,6 +147,10 @@
+                 ConnectionsManager::getInstance(instanceNum).delegate->getHostByName(*proxyAddress, instanceNum, this);
+                 return;
+ #else
++                if (ConnectionsManager::getInstance(instanceNum).getIpStratagy() == USE_IPV6_STRICT) {
++                    closeSocket(1, -1);
++                    return;
++                }
+                 struct hostent *he;
+                 if ((he = gethostbyname(proxyAddress->c_str())) == nullptr) {
+                     if (LOGS_ENABLED) DEBUG_E("connection(%p) can't resolve host %s address", this, proxyAddress->c_str());
+@@ -160,8 +175,10 @@
+         if (ipv6) {
+             socketAddress6.sin6_family = AF_INET6;
+             socketAddress6.sin6_port = htons(port);
+-            if (inet_pton(AF_INET6, address.c_str(), &socketAddress6.sin6_addr.s6_addr) != 1) {
+-                if (LOGS_ENABLED) DEBUG_E("connection(%p) bad ipv6 %s", this, address.c_str());
++            if (inet_pton(AF_INET6, address.c_str(), &socketAddress6.sin6_addr.s6_addr) != 1
++                    || (ConnectionsManager::getInstance(instanceNum).getIpStratagy() == USE_IPV6_STRICT
++                        && IN6_IS_ADDR_V4MAPPED(&socketAddress6.sin6_addr))) {
++                if (LOGS_ENABLED) DEBUG_E("connection(%p) bad or IPv4-mapped ipv6 %s", this, address.c_str());
+                 closeSocket(1, -1);
+                 return;
+             }
+@@ -743,7 +760,14 @@
+     ConnectionsManager::getInstance(instanceNum).scheduleTask([&, host, ip, ipv6] {
+         if (waitingForHostResolve == host) {
+             waitingForHostResolve = "";
+-            if (ip.empty() || inet_pton(ipv6 ? AF_INET6 : AF_INET, ip.c_str(), ipv6 ? (void*) &socketAddress6.sin6_addr : &socketAddress.sin_addr.s_addr) != 1) {
++            if (ConnectionsManager::getInstance(instanceNum).getIpStratagy() == USE_IPV6_STRICT && !ipv6) {
++                if (LOGS_ENABLED) DEBUG_E("connection(%p) IPv4 DNS result rejected in strict IPv6 mode", this);
++                closeSocket(1, -1);
++                return;
++            }
++            if (ip.empty() || inet_pton(ipv6 ? AF_INET6 : AF_INET, ip.c_str(), ipv6 ? (void*) &socketAddress6.sin6_addr : &socketAddress.sin_addr.s_addr) != 1
++                    || (ipv6 && ConnectionsManager::getInstance(instanceNum).getIpStratagy() == USE_IPV6_STRICT
++                        && IN6_IS_ADDR_V4MAPPED(&socketAddress6.sin6_addr))) {
+                 if (LOGS_ENABLED) DEBUG_E("connection(%p) can't resolve host %s address via delegate", this, host.c_str());
+                 closeSocket(1, -1);
+                 return;
+--- a/TMessagesProj/jni/tgnet/ConnectionsManager.cpp
++++ b/TMessagesProj/jni/tgnet/ConnectionsManager.cpp
+@@ -4111,10 +4111,22 @@
+ void ConnectionsManager::setIpStrategy(uint8_t value) {
+     scheduleTask([&, value] {
+         lastProtocolUsefullData = false;
+-        bool changed = ipStrategy != value;
++        uint8_t previousStrategy = ipStrategy;
++        bool changed = previousStrategy != value;
+         ipStrategy = value;
+         if (engineMode && changed) {
+-            engineApplyAddresses(DEFAULT_DATACENTER_ID);
++            if (previousStrategy == USE_IPV6_STRICT || value == USE_IPV6_STRICT) {
++                // Rebuild proxy endpoints too: the engine has its own resolver for proxy hostnames.
++                engineApplyProxy();
++            } else {
++                engineApplyAddresses(DEFAULT_DATACENTER_ID);
++            }
++        } else if (changed && (previousStrategy == USE_IPV6_STRICT || value == USE_IPV6_STRICT)) {
++            // Drop active sockets when entering or leaving strict IPv6; otherwise an open IPv4
++            // connection could remain alive after the setting is enabled.
++            for (auto &datacenter : datacenters) {
++                datacenter.second->reconnectActiveConnections();
++            }
+         }
+     });
+ }
+--- a/TMessagesProj/jni/tgnet/ConnectionsManagerEngine.cpp
++++ b/TMessagesProj/jni/tgnet/ConnectionsManagerEngine.cpp
+@@ -11,6 +11,9 @@
+ // ids, containers, acknowledgements, salts, pings, reconnection, temporary keys (PFS) and initConnection.
+ 
+ #include <algorithm>
++#include <arpa/inet.h>
++#include <netdb.h>
++#include <sys/socket.h>
+ #include <cinttypes>
+ #include <cmath>
+ #include <deque>
+@@ -146,18 +149,18 @@
+ void ConnectionsManager::engineCollectAddresses(Datacenter *datacenter, bool media, uint32_t connectionType, EngineSetupStorage &storage) {
+     uint8_t strategy = getIpStratagy();
+     std::vector<TcpAddress> *lists[2] = {nullptr, nullptr};
+-    // Temp addresses (applyDnsConfig's backup ones) for the Temp connection, and for the key exchange while the
+-    // datacenter has no permanent key (Datacenter::getCurrentAddress).
+-    if (((connectionType & 0x0000ffff) == ConnectionTypeTemp || !datacenter->hasPermanentAuthKey()) && !datacenter->addressesIpv4Temp.empty()) {
++    const bool strictIpv6 = strategy == USE_IPV6_STRICT;
++    // Temp addresses are IPv4-only. In strict mode, never use that emergency fallback.
++    if (!strictIpv6 && ((connectionType & 0x0000ffff) == ConnectionTypeTemp || !datacenter->hasPermanentAuthKey()) && !datacenter->addressesIpv4Temp.empty()) {
+         lists[0] = &datacenter->addressesIpv4Temp;
+     } else {
+         std::vector<TcpAddress> *ipv4 = media ? &datacenter->addressesIpv4Download : &datacenter->addressesIpv4;
+         std::vector<TcpAddress> *ipv6 = media ? &datacenter->addressesIpv6Download : &datacenter->addressesIpv6;
+         // Both families, the preferred one first: tgnet's Connection leaves a strategy that keeps failing for
+         // USE_IPV4_IPV6_RANDOM, the engine walks on to the other family.
+-        if (strategy == USE_IPV6_ONLY) {
++        if (strategy == USE_IPV6_ONLY || strictIpv6) {
+             lists[0] = ipv6;
+-            lists[1] = ipv4;
++            lists[1] = strictIpv6 ? nullptr : ipv4;
+         } else {
+             lists[0] = ipv4;
+             lists[1] = ipv6;
+@@ -168,6 +171,12 @@
+     // so it gets the same candidates.
+     bool viaProxy = !proxyAddress.empty();
+     auto add = [&](TcpAddress &address, int32_t port) {
++        if (strictIpv6) {
++            in6_addr ipv6Address{};
++            if (inet_pton(AF_INET6, address.address.c_str(), &ipv6Address) == 1 && IN6_IS_ADDR_V4MAPPED(&ipv6Address)) {
++                return;
++            }
++        }
+         for (auto &added : storage.addresses) {
+             if (added.port == port && address.address.size() == added.host.length && memcmp(address.address.data(), added.host.data, added.host.length) == 0) {
+                 return;
+@@ -236,13 +245,51 @@
+     }
+ }
+ 
+-static void engineFillProxy(MTProxy &proxy, const std::string &address, uint16_t port, const std::string &username, const std::string &password, const std::string &secret, EngineSetupStorage &storage) {
++static std::string engineResolveProxyHost(const std::string &address, bool strictIpv6) {
++    if (!strictIpv6 || address.empty()) {
++        return address;
++    }
++    in_addr ipv4{};
++    if (inet_pton(AF_INET, address.c_str(), &ipv4) == 1) {
++        return "::"; // Keep proxy mode enabled, but make an IPv4 literal unusable.
++    }
++    in6_addr ipv6{};
++    if (inet_pton(AF_INET6, address.c_str(), &ipv6) == 1) {
++        if (IN6_IS_ADDR_V4MAPPED(&ipv6)) {
++            return "::";
++        }
++        return address;
++    }
++    addrinfo hints{};
++    hints.ai_family = AF_INET6;
++    hints.ai_socktype = SOCK_STREAM;
++    addrinfo *result = nullptr;
++    if (getaddrinfo(address.c_str(), nullptr, &hints, &result) != 0 || result == nullptr) {
++        return "::"; // No usable AAAA result: fail closed instead of resolving through IPv4.
++    }
++    std::string resolved = "::";
++    for (addrinfo *entry = result; entry != nullptr; entry = entry->ai_next) {
++        if (entry->ai_family == AF_INET6 && entry->ai_addr != nullptr) {
++            char buffer[INET6_ADDRSTRLEN] = {};
++            auto *address6 = reinterpret_cast<sockaddr_in6 *>(entry->ai_addr);
++            if (inet_ntop(AF_INET6, &address6->sin6_addr, buffer, sizeof(buffer)) != nullptr) {
++                resolved = buffer;
++                break;
++            }
++        }
++    }
++    freeaddrinfo(result);
++    return resolved;
++}
++
++static void engineFillProxy(MTProxy &proxy, const std::string &address, uint16_t port, const std::string &username, const std::string &password, const std::string &secret, EngineSetupStorage &storage, bool strictIpv6) {
+     proxy = MTProxy{};
+     if (address.empty()) {
+         proxy.kind = MTProxyKindNone;
+         return;
+     }
+-    proxy.host = storage.keep(address);
++    std::string proxyHost = engineResolveProxyHost(address, strictIpv6);
++    proxy.host = storage.keep(proxyHost);
+     proxy.port = port;
+     if (!secret.empty()) {
+         proxy.kind = MTProxyKindMTProxy;
+@@ -347,7 +394,7 @@
+     setup.framing = MTFramingAbridged;
+     setup.addresses = storage.addresses.data();
+     setup.address_count = storage.addresses.size();
+-    engineFillProxy(setup.proxy, proxyAddress, proxyPort, proxyUser, proxyPassword, proxySecret, storage);
++    engineFillProxy(setup.proxy, proxyAddress, proxyPort, proxyUser, proxyPassword, proxySecret, storage, getIpStratagy() == USE_IPV6_STRICT);
+     ByteArray *authKey = datacenter->authKeyPerm;
+     // A permanent key made a moment ago goes in after the session is made: only then does the engine give it its
+     // immunity (session_pfs.rs PFS_PERMANENT_KEY_IMMUNITY, 60 s), in which refused binds are retried, not reported as
+@@ -477,7 +524,7 @@
+     setup.framing = MTFramingAbridged;
+     setup.addresses = storage.addresses.data();
+     setup.address_count = storage.addresses.size();
+-    engineFillProxy(setup.proxy, proxyAddress, proxyPort, proxyUser, proxyPassword, proxySecret, storage);
++    engineFillProxy(setup.proxy, proxyAddress, proxyPort, proxyUser, proxyPassword, proxySecret, storage, getIpStratagy() == USE_IPV6_STRICT);
+     setup.generate_key = 1;
+     storage.publicKeys.push_back(storage.keep(publicKey));
+     setup.public_keys_pem = storage.publicKeys.data();
+@@ -637,7 +684,8 @@
+         EngineSetupStorage storage;
+         uint32_t type = session.keyMaker ? ConnectionTypeGeneric : session.connectionType;
+         engineCollectAddresses(datacenter, session.media, type, storage);
+-        if (!storage.addresses.empty()) {
++        if (!storage.addresses.empty() || getIpStratagy() == USE_IPV6_STRICT) {
++            // An empty list is significant in strict mode: it removes stale IPv4 candidates.
+             // The engine reconnects on any change of the list, its order included: only a changed set of addresses
+             // goes to it, not the reordering engineCollectAddresses does by the working address.
+             std::vector<std::string> kept = session.addresses;
+@@ -659,7 +707,7 @@
+     for (auto &iter : engine->sessions) {
+         EngineSetupStorage storage;
+         MTProxy proxy;
+-        engineFillProxy(proxy, proxyAddress, proxyPort, proxyUser, proxyPassword, proxySecret, storage);
++        engineFillProxy(proxy, proxyAddress, proxyPort, proxyUser, proxyPassword, proxySecret, storage, getIpStratagy() == USE_IPV6_STRICT);
+         mt_session_set_proxy(EngineHost::getInstance()->engine(), iter.second.handle, &proxy);
+     }
+     // Static addresses go first through a proxy (engineCollectAddresses); what worked without it says nothing now.
+@@ -919,7 +967,7 @@
+     setup.framing = MTFramingAbridged;
+     setup.addresses = storage.addresses.data();
+     setup.address_count = storage.addresses.size();
+-    engineFillProxy(setup.proxy, info->address, info->port, info->username, info->password, info->secret, storage);
++    engineFillProxy(setup.proxy, info->address, info->port, info->username, info->password, info->secret, storage, getIpStratagy() == USE_IPV6_STRICT);
+     ByteArray *authKey = datacenter->authKeyPerm;
+     setup.auth_key = MTBytes{authKey->bytes, authKey->length};
+     storage.publicKeys.push_back(storage.keep(testBackend ? ENGINE_TEST_KEY : ENGINE_PRODUCTION_KEY));
+--- a/TMessagesProj/jni/tgnet/Datacenter.cpp
++++ b/TMessagesProj/jni/tgnet/Datacenter.cpp
+@@ -754,6 +754,30 @@
+     return false;
+ }
+ 
++void Datacenter::reconnectActiveConnections() {
++    auto reconnect = [](Connection *connection) {
++        if (connection != nullptr && connection->isActive()) {
++            connection->reconnect();
++        }
++    };
++    reconnect(genericConnection);
++    reconnect(genericMediaConnection);
++    reconnect(tempConnection);
++    reconnect(pushConnection);
++    for (auto &connection : uploadConnection) {
++        reconnect(connection);
++    }
++    for (auto &connection : downloadConnection) {
++        reconnect(connection);
++    }
++    // Proxy test connections are short-lived; close active ones so they cannot keep an IPv4 socket open.
++    for (auto &connection : proxyConnection) {
++        if (connection != nullptr && connection->isActive()) {
++            connection->suspendConnection(false);
++        }
++    }
++}
++
+ void Datacenter::suspendConnections(bool suspendPush) {
+     if (genericConnection != nullptr) {
+         genericConnection->suspendConnection();
+@@ -1482,7 +1506,7 @@
+ bool Datacenter::hasMediaAddress() {
+     std::vector<TcpAddress> *addresses;
+     int strategy = ConnectionsManager::getInstance(instanceNum).getIpStratagy();
+-    if (strategy == USE_IPV6_ONLY) {
++    if (strategy == USE_IPV6_ONLY || strategy == USE_IPV6_STRICT) {
+         addresses = &addressesIpv6Download;
+     } else {
+         addresses = &addressesIpv4Download;
+--- a/TMessagesProj/jni/tgnet/Datacenter.h
++++ b/TMessagesProj/jni/tgnet/Datacenter.h
+@@ -46,6 +46,7 @@
+     void addServerSalt(std::unique_ptr<TL_future_salt> &serverSalt, bool media);
+     bool containsServerSalt(int64_t value, bool media);
+     void suspendConnections(bool suspendPush);
++    void reconnectActiveConnections();
+     void getSessions(std::vector<int64_t> &sessions);
+     void recreateSessions(HandshakeType type);
+     void resetAddressAndPortNum();
+--- a/TMessagesProj/jni/tgnet/Defines.h
++++ b/TMessagesProj/jni/tgnet/Defines.h
+@@ -34,6 +34,7 @@
+ #define USE_IPV4_ONLY 0
+ #define USE_IPV6_ONLY 1
+ #define USE_IPV4_IPV6_RANDOM 2
++#define USE_IPV6_STRICT 3
+ 
+ #define NETWORK_TYPE_MOBILE 0
+ #define NETWORK_TYPE_WIFI 1
+--- a/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
++++ b/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
+@@ -68,6 +68,7 @@
+ import java.util.Enumeration;
+ import java.util.HashMap;
+ import java.util.List;
++import java.util.Locale;
+ import java.util.Objects;
+ import java.util.TimeZone;
+ import java.util.concurrent.BlockingQueue;
+@@ -120,6 +121,7 @@
+     public final static byte USE_IPV4_ONLY = 0;
+     public final static byte USE_IPV6_ONLY = 1;
+     public final static byte USE_IPV4_IPV6_RANDOM = 2;
++    public final static byte USE_IPV6_STRICT = 3;
+ 
+     private static long lastDnsRequestTime;
+ 
+@@ -189,6 +191,19 @@
+ 
+         public Pair<String, Boolean> getAddress() {
+             return addresses.get(Utilities.random.nextInt(addresses.size()));
++        }
++
++        public Pair<String, Boolean> getAddress(boolean ipv6Only) {
++            if (!ipv6Only) {
++                return getAddress();
++            }
++            ArrayList<Pair<String, Boolean>> ipv6Addresses = new ArrayList<>();
++            for (Pair<String, Boolean> address : addresses) {
++                if (Boolean.TRUE.equals(address.second) && !isIpv4MappedIpv6(address.first)) {
++                    ipv6Addresses.add(address);
++                }
++            }
++            return ipv6Addresses.isEmpty() ? null : ipv6Addresses.get(Utilities.random.nextInt(ipv6Addresses.size()));
+         }
+     }
+ 
+@@ -659,12 +674,37 @@
+         native_setUserId(currentAccount, id);
+     }
+ 
++    private ProxySettings getEnabledWebProxySettings() {
++        final SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
++        if (!preferences.getBoolean("proxy_enabled", false)) {
++            return null;
++        }
++        ProxySettings settings = ProxySettings.fromSharedPreferences(preferences);
++        return settings != null && settings.isValid() && settings.getType() == ProxySettings.Type.WEB ? settings : null;
++    }
++
++    private void updateWebProxyForIpMode() {
++        ProxySettings proxySettings = getEnabledWebProxySettings();
++        if (proxySettings == null) {
++            return;
++        }
++        int localPort = NekoConfig.onlyIPv6 ? 0 : WebProxyTransport.start(proxySettings.getAddress(), proxySettings.getSecret());
++        native_setProxySettings(currentAccount, "127.0.0.1", localPort != 0 ? localPort : 9, "", "", proxySettings.getSecret());
++    }
++
+     public void checkConnection() {
++        ProxySettings webProxySettings = getEnabledWebProxySettings();
++        if (NekoConfig.onlyIPv6 && webProxySettings != null) {
++            // Stop WebView's independently managed network transport before strict mode is applied.
++            WebProxyTransport.stop();
++            WebProxyTransport.stopConnectionCheck();
++        }
+         byte selectedStrategy = getIpStrategy();
+         if (BuildVars.LOGS_ENABLED) {
+             FileLog.d("selected ip strategy " + selectedStrategy);
+         }
+         native_setIpStrategy(currentAccount, selectedStrategy);
++        updateWebProxyForIpMode();
+         native_setNetworkAvailable(currentAccount, ApplicationLoader.isNetworkOnline(), ApplicationLoader.getCurrentNetworkType(), ApplicationLoader.isConnectionSlow());
+     }
+ 
+@@ -673,11 +713,17 @@
+     }
+ 
+     public void init(int version, int layer, int apiId, String deviceModel, String systemVersion, String appVersion, String langCode, String systemLangCode, String configPath, String logPath, String regId, String cFingerprint, int timezoneOffset, long userId, boolean userPremium, boolean enablePushConnection) {
++        // Queue the address-family policy before native_init starts the networking thread.
++        native_setIpStrategy(currentAccount, getIpStrategy());
+         final SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
+         final ProxySettings proxySettings = ProxySettings.fromSharedPreferences(preferences);
+         if (preferences.getBoolean("proxy_enabled", false) && proxySettings.isValid()) {
+             if (proxySettings.getType() == ProxySettings.Type.WEB) {
+-                int localPort = WebProxyTransport.start(proxySettings.getAddress(), proxySettings.getSecret());
++                if (NekoConfig.onlyIPv6) {
++                    WebProxyTransport.stop();
++                    WebProxyTransport.stopConnectionCheck();
++                }
++                int localPort = NekoConfig.onlyIPv6 ? 0 : WebProxyTransport.start(proxySettings.getAddress(), proxySettings.getSecret());
+                 native_setProxySettings(currentAccount, "127.0.0.1", localPort != 0 ? localPort : 9, "", "",
+                         proxySettings.getSecret());
+             } else {
+@@ -796,6 +842,13 @@
+             return 0;
+         }
+         if (settings.getType() == ProxySettings.Type.WEB) {
++            if (NekoConfig.onlyIPv6) {
++                // WebView controls its own address-family selection; fail closed in strict mode.
++                WebProxyTransport.stop();
++                WebProxyTransport.stopConnectionCheck();
++                AndroidUtilities.runOnUIThread(() -> requestTimeDelegate.run(-1));
++                return 0;
++            }
+             WebProxyConnectionTester.getInstance().checkProxy(settings, requestTimeDelegate, this::checkWebProxyInternal);
+             return 0;
+         }
+@@ -958,23 +1011,25 @@
+         AndroidUtilities.runOnUIThread(() -> {
+             ResolvedDomain resolvedDomain = dnsCache.get(hostName);
+             if (resolvedDomain != null && SystemClock.elapsedRealtime() - resolvedDomain.ttl < 5 * 60 * 1000) {
+-                Pair<String, Boolean> resolved = resolvedDomain.getAddress();
+-                native_onHostNameResolved(hostName, address, resolved.first, resolved.second);
+-            } else {
+-                ResolveHostByNameTask task = resolvingHostnameTasks.get(hostName);
+-                if (task == null) {
+-                    task = new ResolveHostByNameTask(hostName);
+-                    try {
+-                        task.executeOnExecutor(DNS_THREAD_POOL_EXECUTOR, null, null, null);
+-                    } catch (Throwable e) {
+-                        FileLog.e(e);
+-                        native_onHostNameResolved(hostName, address, "", false);
+-                        return;
+-                    }
+-                    resolvingHostnameTasks.put(hostName, task);
+-                }
+-                task.addAddress(address);
+-            }
++                Pair<String, Boolean> resolved = resolvedDomain.getAddress(NekoConfig.onlyIPv6);
++                if (resolved != null) {
++                    native_onHostNameResolved(hostName, address, resolved.first, resolved.second);
++                    return;
++                }
++            }
++            ResolveHostByNameTask task = resolvingHostnameTasks.get(hostName);
++            if (task == null) {
++                task = new ResolveHostByNameTask(hostName);
++                try {
++                    task.executeOnExecutor(DNS_THREAD_POOL_EXECUTOR, null, null, null);
++                } catch (Throwable e) {
++                    FileLog.e(e);
++                    native_onHostNameResolved(hostName, address, "", false);
++                    return;
++                }
++                resolvingHostnameTasks.put(hostName, task);
++            }
++            task.addAddress(address);
+         });
+     }
+ 
+@@ -1018,7 +1073,11 @@
+             secret = settings.getSecret();
+ 
+             if (settings.getType() == ProxySettings.Type.WEB) {
+-                int localPort = WebProxyTransport.start(address, secret);
++                if (NekoConfig.onlyIPv6) {
++                    WebProxyTransport.stop();
++                    WebProxyTransport.stopConnectionCheck();
++                }
++                int localPort = NekoConfig.onlyIPv6 ? 0 : WebProxyTransport.start(address, secret);
+                 address = "127.0.0.1";
+                 port = localPort != 0 ? localPort : 9;
+                 username = "";
+@@ -1113,6 +1172,9 @@
+ 
+     @SuppressLint("NewApi")
+     protected byte getIpStrategy() {
++        if (NekoConfig.onlyIPv6) {
++            return USE_IPV6_STRICT;
++        }
+         if (Build.VERSION.SDK_INT < 19) {
+             return USE_IPV4_ONLY;
+         }
+@@ -1195,6 +1257,34 @@
+         return USE_IPV4_ONLY;
+     }
+ 
++    private static boolean isIpv4MappedIpv6(String address) {
++        String normalized = address.toLowerCase(Locale.US);
++        if (normalized.startsWith("::ffff:") || normalized.startsWith("0:0:0:0:0:ffff:")) {
++            return true;
++        }
++        try {
++            return isIpv4MappedIpv6(InetAddress.getByName(address));
++        } catch (Exception ignore) {
++            return false;
++        }
++    }
++
++    private static boolean isIpv4MappedIpv6(InetAddress address) {
++        if (!(address instanceof Inet6Address)) {
++            return false;
++        }
++        byte[] bytes = address.getAddress();
++        if (bytes.length != 16) {
++            return false;
++        }
++        for (int i = 0; i < 10; i++) {
++            if (bytes[i] != 0) {
++                return false;
++            }
++        }
++        return (bytes[10] & 0xff) == 0xff && (bytes[11] & 0xff) == 0xff;
++    }
++
+     private static class ResolveHostByNameTask extends AsyncTask<Void, Void, ResolvedDomain> {
+ 
+         private ArrayList<Long> addresses = new ArrayList<>();
+@@ -1213,86 +1303,115 @@
+         }
+ 
+         protected ResolvedDomain doInBackground(Void... voids) {
+-            ByteArrayOutputStream outbuf = null;
+-            InputStream httpConnectionStream = null;
+-            boolean done = false;
+-            try {
+-                URL downloadUrl = new URL("https://www.google.com/resolve?name=" + currentHostName + "&type=A");
+-                URLConnection httpConnection = downloadUrl.openConnection();
+-                httpConnection.addRequestProperty("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 10_0 like Mac OS X) AppleWebKit/602.1.38 (KHTML, like Gecko) Version/10.0 Mobile/14A5297c Safari/602.1");
+-                httpConnection.addRequestProperty("Host", "dns.google.com");
+-                httpConnection.setConnectTimeout(1000);
+-                httpConnection.setReadTimeout(2000);
+-                httpConnection.connect();
+-                httpConnectionStream = httpConnection.getInputStream();
+-
+-                outbuf = new ByteArrayOutputStream();
+-
+-                byte[] data = new byte[1024 * 32];
+-                while (true) {
+-                    int read = httpConnectionStream.read(data);
+-                    if (read > 0) {
+-                        outbuf.write(data, 0, read);
+-                    } else if (read == -1) {
+-                        break;
+-                    } else {
+-                        break;
+-                    }
+-                }
+-
+-                JSONObject jsonObject = new JSONObject(new String(outbuf.toByteArray()));
+-                if (jsonObject.has("Answer")) {
+-                    JSONArray array = jsonObject.getJSONArray("Answer");
+-                    int len = array.length();
+-                    if (len > 0) {
+-                        ArrayList<Pair<String, Boolean>> addresses = new ArrayList<>(len);
+-                        for (int a = 0; a < len; a++) {
+-                            addresses.add(Pair.create(array.getJSONObject(a).getString("data"), false));
++            boolean ipv6Only = NekoConfig.onlyIPv6;
++
++            // The HTTPS DNS endpoint itself could be reached over IPv4. In strict mode,
++            // avoid that request entirely and use Android's resolver, filtering to IPv6.
++            if (!ipv6Only) {
++                ByteArrayOutputStream outbuf = null;
++                InputStream httpConnectionStream = null;
++                boolean dnsQuerySucceeded = false;
++                try {
++                    URL downloadUrl = new URL("https://www.google.com/resolve?name=" + currentHostName + "&type=A");
++                    URLConnection httpConnection = downloadUrl.openConnection();
++                    httpConnection.addRequestProperty("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 10_0 like Mac OS X) AppleWebKit/602.1.38 (KHTML, like Gecko) Version/10.0 Mobile/14A5297c Safari/602.1");
++                    httpConnection.addRequestProperty("Host", "dns.google.com");
++                    httpConnection.setConnectTimeout(1000);
++                    httpConnection.setReadTimeout(2000);
++                    httpConnection.connect();
++                    httpConnectionStream = httpConnection.getInputStream();
++
++                    outbuf = new ByteArrayOutputStream();
++                    byte[] data = new byte[1024 * 32];
++                    while (true) {
++                        int read = httpConnectionStream.read(data);
++                        if (read > 0) {
++                            outbuf.write(data, 0, read);
++                        } else if (read == -1) {
++                            break;
++                        } else {
++                            break;
+                         }
+-                        return new ResolvedDomain(addresses, SystemClock.elapsedRealtime());
+-                    }
+-                }
+-                done = true;
+-            } catch (Throwable e) {
+-                FileLog.e(e, false);
+-            } finally {
+-                try {
+-                    if (httpConnectionStream != null) {
+-                        httpConnectionStream.close();
++                    }
++
++                    JSONObject jsonObject = new JSONObject(new String(outbuf.toByteArray()));
++                    dnsQuerySucceeded = true;
++                    if (jsonObject.has("Answer")) {
++                        JSONArray array = jsonObject.getJSONArray("Answer");
++                        int len = array.length();
++                        if (len > 0) {
++                            ArrayList<Pair<String, Boolean>> resolvedAddresses = new ArrayList<>(len);
++                            for (int a = 0; a < len; a++) {
++                                String ip = array.getJSONObject(a).getString("data");
++                                resolvedAddresses.add(Pair.create(ip, false));
++                            }
++                            if (!resolvedAddresses.isEmpty()) {
++                                return new ResolvedDomain(resolvedAddresses, SystemClock.elapsedRealtime());
++                            }
++                        }
+                     }
+                 } catch (Throwable e) {
+                     FileLog.e(e, false);
+-                }
+-                try {
+-                    if (outbuf != null) {
+-                        outbuf.close();
+-                    }
+-                } catch (Exception ignore) {
+-
+-                }
+-            }
+-            if (!done) {
+-                try {
+-                    InetAddress[] address = InetAddress.getAllByName(currentHostName);
+-                    ArrayList<Pair<String, Boolean>> addresses = new ArrayList<>(1);
+-                    for (InetAddress a : address) {
+-                        addresses.add(Pair.create(a.getHostAddress(), a instanceof Inet6Address));
+-                    }
+-                    return new ResolvedDomain(addresses, SystemClock.elapsedRealtime());
+-                } catch (Exception e) {
+-                    FileLog.e(e, false);
+-                }
++                } finally {
++                    try {
++                        if (httpConnectionStream != null) {
++                            httpConnectionStream.close();
++                        }
++                    } catch (Throwable e) {
++                        FileLog.e(e, false);
++                    }
++                    try {
++                        if (outbuf != null) {
++                            outbuf.close();
++                        }
++                    } catch (Exception ignore) {
++                    }
++                }
++                if (dnsQuerySucceeded) {
++                    return null;
++                }
++            }
++
++            try {
++                InetAddress[] resolved = InetAddress.getAllByName(currentHostName);
++                ArrayList<Pair<String, Boolean>> resolvedAddresses = new ArrayList<>(resolved.length);
++                for (InetAddress address : resolved) {
++                    boolean isIpv6 = address instanceof Inet6Address;
++                    if (ipv6Only && (!isIpv6 || isIpv4MappedIpv6(address))) {
++                        continue;
++                    }
++                    resolvedAddresses.add(Pair.create(address.getHostAddress(), isIpv6));
++                }
++                if (!resolvedAddresses.isEmpty()) {
++                    return new ResolvedDomain(resolvedAddresses, SystemClock.elapsedRealtime());
++                }
++            } catch (Exception e) {
++                FileLog.e(e, false);
+             }
+             return null;
+         }
+ 
+         @Override
+         protected void onPostExecute(final ResolvedDomain result) {
+-            if (result != null) {
+-                dnsCache.put(currentHostName, result);
++            ResolvedDomain usableResult = result;
++            if (NekoConfig.onlyIPv6 && result != null) {
++                ArrayList<Pair<String, Boolean>> ipv6Addresses = new ArrayList<>();
++                for (Pair<String, Boolean> address : result.addresses) {
++                    if (Boolean.TRUE.equals(address.second) && !isIpv4MappedIpv6(address.first)) {
++                        ipv6Addresses.add(address);
++                    }
++                }
++                usableResult = ipv6Addresses.isEmpty() ? null : new ResolvedDomain(ipv6Addresses, SystemClock.elapsedRealtime());
++            }
++            if (usableResult != null) {
++                dnsCache.put(currentHostName, usableResult);
+                 for (int a = 0, N = addresses.size(); a < N; a++) {
+-                    Pair<String, Boolean> resolved = result.getAddress();
+-                    native_onHostNameResolved(currentHostName, addresses.get(a), resolved.first, resolved.second);
++                    Pair<String, Boolean> resolved = usableResult.getAddress(NekoConfig.onlyIPv6);
++                    if (resolved == null) {
++                        native_onHostNameResolved(currentHostName, addresses.get(a), "", false);
++                    } else {
++                        native_onHostNameResolved(currentHostName, addresses.get(a), resolved.first, resolved.second);
++                    }
+                 }
+             } else {
+                 for (int a = 0, N = addresses.size(); a < N; a++) {
+--- a/TMessagesProj/src/main/java/tw/nekomimi/nekogram/NekoConfig.java
++++ b/TMessagesProj/src/main/java/tw/nekomimi/nekogram/NekoConfig.java
+@@ -113,6 +113,7 @@
+     public static boolean openArchiveOnPull = false;
+     public static boolean predictiveBackAnimation = true;
+     public static boolean preferIPv6 = false;
++    public static boolean onlyIPv6 = false;
+     public static boolean preferOriginalQuality = false;
+     public static boolean quickForward = false;
+     public static boolean reducedColors = false;
+@@ -213,6 +214,7 @@
+             openArchiveOnPull = preferences.getBoolean("openArchiveOnPull", false);
+             predictiveBackAnimation = preferences.getBoolean("predictiveBackAnimation", true);
+             preferIPv6 = preferences.getBoolean("preferIPv6", false);
++            onlyIPv6 = preferences.getBoolean("onlyIPv6", false);
+             preferOriginalQuality = preferences.getBoolean("preferOriginalQuality", false);
+             quickForward = preferences.getBoolean("quickForward", false);
+             reducedColors = preferences.getBoolean("reducedColors", false);
+@@ -404,6 +406,9 @@
+         if (preferences.contains("preferIPv6")) {
+             object.addProperty("preferIPv6", preferences.getBoolean("preferIPv6", false));
+         }
++        if (preferences.contains("onlyIPv6")) {
++            object.addProperty("onlyIPv6", preferences.getBoolean("onlyIPv6", false));
++        }
+         if (preferences.contains("preferOriginalQuality")) {
+             object.addProperty("preferOriginalQuality", preferences.getBoolean("preferOriginalQuality", false));
+         }
+@@ -662,6 +667,9 @@
+         }
+         if (object.has("preferIPv6")) {
+             editor.putBoolean("preferIPv6", object.get("preferIPv6").getAsBoolean());
++        }
++        if (object.has("onlyIPv6")) {
++            editor.putBoolean("onlyIPv6", object.get("onlyIPv6").getAsBoolean());
+         }
+         if (object.has("preferOriginalQuality")) {
+             editor.putBoolean("preferOriginalQuality", object.get("preferOriginalQuality").getAsBoolean());
+@@ -1014,6 +1022,11 @@
+     public static void togglePreferIPv6() {
+         preferIPv6 = !preferIPv6;
+         preferences.edit().putBoolean("preferIPv6", preferIPv6).apply();
++    }
++
++    public static void toggleOnlyIPv6() {
++        onlyIPv6 = !onlyIPv6;
++        preferences.edit().putBoolean("onlyIPv6", onlyIPv6).apply();
+     }
+ 
+     public static void togglePreferOriginalQuality() {
+--- a/TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoGeneralSettingsActivity.java
++++ b/TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoGeneralSettingsActivity.java
+@@ -26,6 +26,7 @@
+ public class NekoGeneralSettingsActivity extends BaseNekoSettingsActivity {
+ 
+     private final int ipv6Row = rowId++;
++    private final int onlyIpv6Row = rowId++;
+ 
+     private final int showOriginalRow = rowId++;
+     private final int translatorTypeRow = rowId++;
+@@ -132,6 +133,7 @@
+     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+         items.add(UItem.asHeader(LocaleController.getString(R.string.Connection)));
+         items.add(UItem.asCheck(ipv6Row, LocaleController.getString(R.string.PreferIPv6)).slug("ipv6").setChecked(NekoConfig.preferIPv6));
++        items.add(UItem.asCheck(onlyIpv6Row, LocaleController.getString(R.string.IPv6Only)).slug("ipv6Only").setChecked(NekoConfig.onlyIPv6));
+         items.add(UItem.asShadow(null));
+ 
+         items.add(UItem.asHeader(LocaleController.getString(R.string.Translator)));
+@@ -199,6 +201,11 @@
+             NekoConfig.togglePreferIPv6();
+             if (view instanceof TextCheckCell) {
+                 ((TextCheckCell) view).setChecked(NekoConfig.preferIPv6);
++            }
++        } else if (id == onlyIpv6Row) {
++            NekoConfig.toggleOnlyIPv6();
++            if (view instanceof TextCheckCell) {
++                ((TextCheckCell) view).setChecked(NekoConfig.onlyIPv6);
+             }
+             for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                 if (UserConfig.getInstance(a).isClientActivated()) {
+--- a/TMessagesProj/src/main/res/values/strings_neko.xml
++++ b/TMessagesProj/src/main/res/values/strings_neko.xml
+@@ -4,6 +4,7 @@
+     <string name="NekogramBeta" translatable="false">Nekogram Beta</string>
+     <string name="NekoSettings">Neko Settings</string>
+     <string name="PreferIPv6">Prefer connecting through IPv6</string>
++    <string name="IPv6Only">IPv6 only (no IPv4 fallback)</string>
+     <string name="MessageMenu">Message menu</string>
+     <string name="HidePhone">Hide my phone number</string>
+     <string name="DeleteAllFromSelf">Delete own messages</string>
+--- a/TMessagesProj/src/main/res/values-ru/strings_neko.xml
++++ b/TMessagesProj/src/main/res/values-ru/strings_neko.xml
+@@ -2,6 +2,7 @@
+ <resources>
+     <string name="NekoSettings">Настройки Neko</string>
+     <string name="PreferIPv6">Предпочитать подключение через IPv6</string>
++    <string name="IPv6Only">Только IPv6 (без перехода на IPv4)</string>
+     <string name="MessageMenu">Меню сообщений</string>
+     <string name="HidePhone">Скрыть мой номер телефона</string>
+     <string name="DeleteAllFromSelf">Удалить мои сообщения</string>

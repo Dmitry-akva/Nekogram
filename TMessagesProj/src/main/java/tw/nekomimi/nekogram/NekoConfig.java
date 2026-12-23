@@ -113,6 +113,7 @@ public class NekoConfig {
     public static boolean openArchiveOnPull = false;
     public static boolean predictiveBackAnimation = true;
     public static boolean preferIPv6 = false;
+    public static boolean onlyIPv6 = false;
     public static boolean preferOriginalQuality = false;
     public static boolean quickForward = false;
     public static boolean reducedColors = false;
@@ -213,6 +214,7 @@ public class NekoConfig {
             openArchiveOnPull = preferences.getBoolean("openArchiveOnPull", false);
             predictiveBackAnimation = preferences.getBoolean("predictiveBackAnimation", true);
             preferIPv6 = preferences.getBoolean("preferIPv6", false);
+            onlyIPv6 = preferences.getBoolean("onlyIPv6", false);
             preferOriginalQuality = preferences.getBoolean("preferOriginalQuality", false);
             quickForward = preferences.getBoolean("quickForward", false);
             reducedColors = preferences.getBoolean("reducedColors", false);
@@ -403,6 +405,9 @@ public class NekoConfig {
         }
         if (preferences.contains("preferIPv6")) {
             object.addProperty("preferIPv6", preferences.getBoolean("preferIPv6", false));
+        }
+        if (preferences.contains("onlyIPv6")) {
+            object.addProperty("onlyIPv6", preferences.getBoolean("onlyIPv6", false));
         }
         if (preferences.contains("preferOriginalQuality")) {
             object.addProperty("preferOriginalQuality", preferences.getBoolean("preferOriginalQuality", false));
@@ -662,6 +667,9 @@ public class NekoConfig {
         }
         if (object.has("preferIPv6")) {
             editor.putBoolean("preferIPv6", object.get("preferIPv6").getAsBoolean());
+        }
+        if (object.has("onlyIPv6")) {
+            editor.putBoolean("onlyIPv6", object.get("onlyIPv6").getAsBoolean());
         }
         if (object.has("preferOriginalQuality")) {
             editor.putBoolean("preferOriginalQuality", object.get("preferOriginalQuality").getAsBoolean());
@@ -1014,6 +1022,11 @@ public class NekoConfig {
     public static void togglePreferIPv6() {
         preferIPv6 = !preferIPv6;
         preferences.edit().putBoolean("preferIPv6", preferIPv6).apply();
+    }
+
+    public static void toggleOnlyIPv6() {
+        onlyIPv6 = !onlyIPv6;
+        preferences.edit().putBoolean("onlyIPv6", onlyIPv6).apply();
     }
 
     public static void togglePreferOriginalQuality() {

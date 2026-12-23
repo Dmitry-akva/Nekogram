@@ -754,6 +754,30 @@ bool Datacenter::containsServerSalt(int64_t value, bool media) {
     return false;
 }
 
+void Datacenter::reconnectActiveConnections() {
+    auto reconnect = [](Connection *connection) {
+        if (connection != nullptr && connection->isActive()) {
+            connection->reconnect();
+        }
+    };
+    reconnect(genericConnection);
+    reconnect(genericMediaConnection);
+    reconnect(tempConnection);
+    reconnect(pushConnection);
+    for (auto &connection : uploadConnection) {
+        reconnect(connection);
+    }
+    for (auto &connection : downloadConnection) {
+        reconnect(connection);
+    }
+    // Proxy test connections are short-lived; close active ones so they cannot keep an IPv4 socket open.
+    for (auto &connection : proxyConnection) {
+        if (connection != nullptr && connection->isActive()) {
+            connection->suspendConnection(false);
+        }
+    }
+}
+
 void Datacenter::suspendConnections(bool suspendPush) {
     if (genericConnection != nullptr) {
         genericConnection->suspendConnection();
@@ -1482,7 +1506,7 @@ bool Datacenter::isExportingAuthorization() {
 bool Datacenter::hasMediaAddress() {
     std::vector<TcpAddress> *addresses;
     int strategy = ConnectionsManager::getInstance(instanceNum).getIpStratagy();
-    if (strategy == USE_IPV6_ONLY) {
+    if (strategy == USE_IPV6_ONLY || strategy == USE_IPV6_STRICT) {
         addresses = &addressesIpv6Download;
     } else {
         addresses = &addressesIpv4Download;

@@ -68,6 +68,7 @@ import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.TimeZone;
 import java.util.concurrent.BlockingQueue;
@@ -120,6 +121,7 @@ public class ConnectionsManager extends BaseController {
     public final static byte USE_IPV4_ONLY = 0;
     public final static byte USE_IPV6_ONLY = 1;
     public final static byte USE_IPV4_IPV6_RANDOM = 2;
+    public final static byte USE_IPV6_STRICT = 3;
 
     private static long lastDnsRequestTime;
 
@@ -189,6 +191,19 @@ public class ConnectionsManager extends BaseController {
 
         public Pair<String, Boolean> getAddress() {
             return addresses.get(Utilities.random.nextInt(addresses.size()));
+        }
+
+        public Pair<String, Boolean> getAddress(boolean ipv6Only) {
+            if (!ipv6Only) {
+                return getAddress();
+            }
+            ArrayList<Pair<String, Boolean>> ipv6Addresses = new ArrayList<>();
+            for (Pair<String, Boolean> address : addresses) {
+                if (Boolean.TRUE.equals(address.second) && !isIpv4MappedIpv6(address.first)) {
+                    ipv6Addresses.add(address);
+                }
+            }
+            return ipv6Addresses.isEmpty() ? null : ipv6Addresses.get(Utilities.random.nextInt(ipv6Addresses.size()));
         }
     }
 
@@ -659,12 +674,37 @@ public class ConnectionsManager extends BaseController {
         native_setUserId(currentAccount, id);
     }
 
+    private ProxySettings getEnabledWebProxySettings() {
+        final SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
+        if (!preferences.getBoolean("proxy_enabled", false)) {
+            return null;
+        }
+        ProxySettings settings = ProxySettings.fromSharedPreferences(preferences);
+        return settings != null && settings.isValid() && settings.getType() == ProxySettings.Type.WEB ? settings : null;
+    }
+
+    private void updateWebProxyForIpMode() {
+        ProxySettings proxySettings = getEnabledWebProxySettings();
+        if (proxySettings == null) {
+            return;
+        }
+        int localPort = NekoConfig.onlyIPv6 ? 0 : WebProxyTransport.start(proxySettings.getAddress(), proxySettings.getSecret());
+        native_setProxySettings(currentAccount, "127.0.0.1", localPort != 0 ? localPort : 9, "", "", proxySettings.getSecret());
+    }
+
     public void checkConnection() {
+        ProxySettings webProxySettings = getEnabledWebProxySettings();
+        if (NekoConfig.onlyIPv6 && webProxySettings != null) {
+            // Stop WebView's independently managed network transport before strict mode is applied.
+            WebProxyTransport.stop();
+            WebProxyTransport.stopConnectionCheck();
+        }
         byte selectedStrategy = getIpStrategy();
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("selected ip strategy " + selectedStrategy);
         }
         native_setIpStrategy(currentAccount, selectedStrategy);
+        updateWebProxyForIpMode();
         native_setNetworkAvailable(currentAccount, ApplicationLoader.isNetworkOnline(), ApplicationLoader.getCurrentNetworkType(), ApplicationLoader.isConnectionSlow());
     }
 
@@ -673,11 +713,17 @@ public class ConnectionsManager extends BaseController {
     }
 
     public void init(int version, int layer, int apiId, String deviceModel, String systemVersion, String appVersion, String langCode, String systemLangCode, String configPath, String logPath, String regId, String cFingerprint, int timezoneOffset, long userId, boolean userPremium, boolean enablePushConnection) {
+        // Queue the address-family policy before native_init starts the networking thread.
+        native_setIpStrategy(currentAccount, getIpStrategy());
         final SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
         final ProxySettings proxySettings = ProxySettings.fromSharedPreferences(preferences);
         if (preferences.getBoolean("proxy_enabled", false) && proxySettings.isValid()) {
             if (proxySettings.getType() == ProxySettings.Type.WEB) {
-                int localPort = WebProxyTransport.start(proxySettings.getAddress(), proxySettings.getSecret());
+                if (NekoConfig.onlyIPv6) {
+                    WebProxyTransport.stop();
+                    WebProxyTransport.stopConnectionCheck();
+                }
+                int localPort = NekoConfig.onlyIPv6 ? 0 : WebProxyTransport.start(proxySettings.getAddress(), proxySettings.getSecret());
                 native_setProxySettings(currentAccount, "127.0.0.1", localPort != 0 ? localPort : 9, "", "",
                         proxySettings.getSecret());
             } else {
@@ -796,6 +842,13 @@ public class ConnectionsManager extends BaseController {
             return 0;
         }
         if (settings.getType() == ProxySettings.Type.WEB) {
+            if (NekoConfig.onlyIPv6) {
+                // WebView controls its own address-family selection; fail closed in strict mode.
+                WebProxyTransport.stop();
+                WebProxyTransport.stopConnectionCheck();
+                AndroidUtilities.runOnUIThread(() -> requestTimeDelegate.run(-1));
+                return 0;
+            }
             WebProxyConnectionTester.getInstance().checkProxy(settings, requestTimeDelegate, this::checkWebProxyInternal);
             return 0;
         }
@@ -958,23 +1011,25 @@ public class ConnectionsManager extends BaseController {
         AndroidUtilities.runOnUIThread(() -> {
             ResolvedDomain resolvedDomain = dnsCache.get(hostName);
             if (resolvedDomain != null && SystemClock.elapsedRealtime() - resolvedDomain.ttl < 5 * 60 * 1000) {
-                Pair<String, Boolean> resolved = resolvedDomain.getAddress();
-                native_onHostNameResolved(hostName, address, resolved.first, resolved.second);
-            } else {
-                ResolveHostByNameTask task = resolvingHostnameTasks.get(hostName);
-                if (task == null) {
-                    task = new ResolveHostByNameTask(hostName);
-                    try {
-                        task.executeOnExecutor(DNS_THREAD_POOL_EXECUTOR, null, null, null);
-                    } catch (Throwable e) {
-                        FileLog.e(e);
-                        native_onHostNameResolved(hostName, address, "", false);
-                        return;
-                    }
-                    resolvingHostnameTasks.put(hostName, task);
+                Pair<String, Boolean> resolved = resolvedDomain.getAddress(NekoConfig.onlyIPv6);
+                if (resolved != null) {
+                    native_onHostNameResolved(hostName, address, resolved.first, resolved.second);
+                    return;
                 }
-                task.addAddress(address);
             }
+            ResolveHostByNameTask task = resolvingHostnameTasks.get(hostName);
+            if (task == null) {
+                task = new ResolveHostByNameTask(hostName);
+                try {
+                    task.executeOnExecutor(DNS_THREAD_POOL_EXECUTOR, null, null, null);
+                } catch (Throwable e) {
+                    FileLog.e(e);
+                    native_onHostNameResolved(hostName, address, "", false);
+                    return;
+                }
+                resolvingHostnameTasks.put(hostName, task);
+            }
+            task.addAddress(address);
         });
     }
 
@@ -1018,7 +1073,11 @@ public class ConnectionsManager extends BaseController {
             secret = settings.getSecret();
 
             if (settings.getType() == ProxySettings.Type.WEB) {
-                int localPort = WebProxyTransport.start(address, secret);
+                if (NekoConfig.onlyIPv6) {
+                    WebProxyTransport.stop();
+                    WebProxyTransport.stopConnectionCheck();
+                }
+                int localPort = NekoConfig.onlyIPv6 ? 0 : WebProxyTransport.start(address, secret);
                 address = "127.0.0.1";
                 port = localPort != 0 ? localPort : 9;
                 username = "";
@@ -1113,6 +1172,9 @@ public class ConnectionsManager extends BaseController {
 
     @SuppressLint("NewApi")
     protected byte getIpStrategy() {
+        if (NekoConfig.onlyIPv6) {
+            return USE_IPV6_STRICT;
+        }
         if (Build.VERSION.SDK_INT < 19) {
             return USE_IPV4_ONLY;
         }
@@ -1195,6 +1257,34 @@ public class ConnectionsManager extends BaseController {
         return USE_IPV4_ONLY;
     }
 
+    private static boolean isIpv4MappedIpv6(String address) {
+        String normalized = address.toLowerCase(Locale.US);
+        if (normalized.startsWith("::ffff:") || normalized.startsWith("0:0:0:0:0:ffff:")) {
+            return true;
+        }
+        try {
+            return isIpv4MappedIpv6(InetAddress.getByName(address));
+        } catch (Exception ignore) {
+            return false;
+        }
+    }
+
+    private static boolean isIpv4MappedIpv6(InetAddress address) {
+        if (!(address instanceof Inet6Address)) {
+            return false;
+        }
+        byte[] bytes = address.getAddress();
+        if (bytes.length != 16) {
+            return false;
+        }
+        for (int i = 0; i < 10; i++) {
+            if (bytes[i] != 0) {
+                return false;
+            }
+        }
+        return (bytes[10] & 0xff) == 0xff && (bytes[11] & 0xff) == 0xff;
+    }
+
     private static class ResolveHostByNameTask extends AsyncTask<Void, Void, ResolvedDomain> {
 
         private ArrayList<Long> addresses = new ArrayList<>();
@@ -1213,86 +1303,115 @@ public class ConnectionsManager extends BaseController {
         }
 
         protected ResolvedDomain doInBackground(Void... voids) {
-            ByteArrayOutputStream outbuf = null;
-            InputStream httpConnectionStream = null;
-            boolean done = false;
-            try {
-                URL downloadUrl = new URL("https://www.google.com/resolve?name=" + currentHostName + "&type=A");
-                URLConnection httpConnection = downloadUrl.openConnection();
-                httpConnection.addRequestProperty("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 10_0 like Mac OS X) AppleWebKit/602.1.38 (KHTML, like Gecko) Version/10.0 Mobile/14A5297c Safari/602.1");
-                httpConnection.addRequestProperty("Host", "dns.google.com");
-                httpConnection.setConnectTimeout(1000);
-                httpConnection.setReadTimeout(2000);
-                httpConnection.connect();
-                httpConnectionStream = httpConnection.getInputStream();
+            boolean ipv6Only = NekoConfig.onlyIPv6;
 
-                outbuf = new ByteArrayOutputStream();
-
-                byte[] data = new byte[1024 * 32];
-                while (true) {
-                    int read = httpConnectionStream.read(data);
-                    if (read > 0) {
-                        outbuf.write(data, 0, read);
-                    } else if (read == -1) {
-                        break;
-                    } else {
-                        break;
-                    }
-                }
-
-                JSONObject jsonObject = new JSONObject(new String(outbuf.toByteArray()));
-                if (jsonObject.has("Answer")) {
-                    JSONArray array = jsonObject.getJSONArray("Answer");
-                    int len = array.length();
-                    if (len > 0) {
-                        ArrayList<Pair<String, Boolean>> addresses = new ArrayList<>(len);
-                        for (int a = 0; a < len; a++) {
-                            addresses.add(Pair.create(array.getJSONObject(a).getString("data"), false));
-                        }
-                        return new ResolvedDomain(addresses, SystemClock.elapsedRealtime());
-                    }
-                }
-                done = true;
-            } catch (Throwable e) {
-                FileLog.e(e, false);
-            } finally {
+            // The HTTPS DNS endpoint itself could be reached over IPv4. In strict mode,
+            // avoid that request entirely and use Android's resolver, filtering to IPv6.
+            if (!ipv6Only) {
+                ByteArrayOutputStream outbuf = null;
+                InputStream httpConnectionStream = null;
+                boolean dnsQuerySucceeded = false;
                 try {
-                    if (httpConnectionStream != null) {
-                        httpConnectionStream.close();
+                    URL downloadUrl = new URL("https://www.google.com/resolve?name=" + currentHostName + "&type=A");
+                    URLConnection httpConnection = downloadUrl.openConnection();
+                    httpConnection.addRequestProperty("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 10_0 like Mac OS X) AppleWebKit/602.1.38 (KHTML, like Gecko) Version/10.0 Mobile/14A5297c Safari/602.1");
+                    httpConnection.addRequestProperty("Host", "dns.google.com");
+                    httpConnection.setConnectTimeout(1000);
+                    httpConnection.setReadTimeout(2000);
+                    httpConnection.connect();
+                    httpConnectionStream = httpConnection.getInputStream();
+
+                    outbuf = new ByteArrayOutputStream();
+                    byte[] data = new byte[1024 * 32];
+                    while (true) {
+                        int read = httpConnectionStream.read(data);
+                        if (read > 0) {
+                            outbuf.write(data, 0, read);
+                        } else if (read == -1) {
+                            break;
+                        } else {
+                            break;
+                        }
+                    }
+
+                    JSONObject jsonObject = new JSONObject(new String(outbuf.toByteArray()));
+                    dnsQuerySucceeded = true;
+                    if (jsonObject.has("Answer")) {
+                        JSONArray array = jsonObject.getJSONArray("Answer");
+                        int len = array.length();
+                        if (len > 0) {
+                            ArrayList<Pair<String, Boolean>> resolvedAddresses = new ArrayList<>(len);
+                            for (int a = 0; a < len; a++) {
+                                String ip = array.getJSONObject(a).getString("data");
+                                resolvedAddresses.add(Pair.create(ip, false));
+                            }
+                            if (!resolvedAddresses.isEmpty()) {
+                                return new ResolvedDomain(resolvedAddresses, SystemClock.elapsedRealtime());
+                            }
+                        }
                     }
                 } catch (Throwable e) {
                     FileLog.e(e, false);
-                }
-                try {
-                    if (outbuf != null) {
-                        outbuf.close();
+                } finally {
+                    try {
+                        if (httpConnectionStream != null) {
+                            httpConnectionStream.close();
+                        }
+                    } catch (Throwable e) {
+                        FileLog.e(e, false);
                     }
-                } catch (Exception ignore) {
-
+                    try {
+                        if (outbuf != null) {
+                            outbuf.close();
+                        }
+                    } catch (Exception ignore) {
+                    }
+                }
+                if (dnsQuerySucceeded) {
+                    return null;
                 }
             }
-            if (!done) {
-                try {
-                    InetAddress[] address = InetAddress.getAllByName(currentHostName);
-                    ArrayList<Pair<String, Boolean>> addresses = new ArrayList<>(1);
-                    for (InetAddress a : address) {
-                        addresses.add(Pair.create(a.getHostAddress(), a instanceof Inet6Address));
+
+            try {
+                InetAddress[] resolved = InetAddress.getAllByName(currentHostName);
+                ArrayList<Pair<String, Boolean>> resolvedAddresses = new ArrayList<>(resolved.length);
+                for (InetAddress address : resolved) {
+                    boolean isIpv6 = address instanceof Inet6Address;
+                    if (ipv6Only && (!isIpv6 || isIpv4MappedIpv6(address))) {
+                        continue;
                     }
-                    return new ResolvedDomain(addresses, SystemClock.elapsedRealtime());
-                } catch (Exception e) {
-                    FileLog.e(e, false);
+                    resolvedAddresses.add(Pair.create(address.getHostAddress(), isIpv6));
                 }
+                if (!resolvedAddresses.isEmpty()) {
+                    return new ResolvedDomain(resolvedAddresses, SystemClock.elapsedRealtime());
+                }
+            } catch (Exception e) {
+                FileLog.e(e, false);
             }
             return null;
         }
 
         @Override
         protected void onPostExecute(final ResolvedDomain result) {
-            if (result != null) {
-                dnsCache.put(currentHostName, result);
+            ResolvedDomain usableResult = result;
+            if (NekoConfig.onlyIPv6 && result != null) {
+                ArrayList<Pair<String, Boolean>> ipv6Addresses = new ArrayList<>();
+                for (Pair<String, Boolean> address : result.addresses) {
+                    if (Boolean.TRUE.equals(address.second) && !isIpv4MappedIpv6(address.first)) {
+                        ipv6Addresses.add(address);
+                    }
+                }
+                usableResult = ipv6Addresses.isEmpty() ? null : new ResolvedDomain(ipv6Addresses, SystemClock.elapsedRealtime());
+            }
+            if (usableResult != null) {
+                dnsCache.put(currentHostName, usableResult);
                 for (int a = 0, N = addresses.size(); a < N; a++) {
-                    Pair<String, Boolean> resolved = result.getAddress();
-                    native_onHostNameResolved(currentHostName, addresses.get(a), resolved.first, resolved.second);
+                    Pair<String, Boolean> resolved = usableResult.getAddress(NekoConfig.onlyIPv6);
+                    if (resolved == null) {
+                        native_onHostNameResolved(currentHostName, addresses.get(a), "", false);
+                    } else {
+                        native_onHostNameResolved(currentHostName, addresses.get(a), resolved.first, resolved.second);
+                    }
                 }
             } else {
                 for (int a = 0, N = addresses.size(); a < N; a++) {

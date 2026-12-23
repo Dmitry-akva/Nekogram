@@ -41,6 +41,8 @@ public:
     int8_t getConnectionNum();
     Datacenter *getDatacenter();
     bool isSuspended();
+    bool isActive();
+    void reconnect();
     static bool isMediaConnectionType(ConnectionType type);
 
 protected:
@@ -49,7 +51,6 @@ protected:
     void onDisconnected(int32_t reason, int32_t error) override;
     void onConnected() override;
     bool hasPendingRequests() override;
-    void reconnect();
 
 private:
 

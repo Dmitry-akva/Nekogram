@@ -119,6 +119,11 @@ void ConnectionSocket::openConnection(std::string address, uint16_t port, std::s
             continueCheckAddress = true;
             if (LOGS_ENABLED) DEBUG_D("connection(%p) not ipv4 address %s", this, proxyAddress->c_str());
         } else {
+            if (ConnectionsManager::getInstance(instanceNum).getIpStratagy() == USE_IPV6_STRICT) {
+                if (LOGS_ENABLED) DEBUG_E("connection(%p) IPv4 proxy address rejected in strict IPv6 mode", this);
+                closeSocket(1, -1);
+                return;
+            }
             ipv6 = false;
             continueCheckAddress = false;
         }
@@ -127,6 +132,12 @@ void ConnectionSocket::openConnection(std::string address, uint16_t port, std::s
                 continueCheckAddress = true;
                 if (LOGS_ENABLED) DEBUG_D("connection(%p) not ipv6 address %s", this, proxyAddress->c_str());
             } else {
+                if (ConnectionsManager::getInstance(instanceNum).getIpStratagy() == USE_IPV6_STRICT
+                        && IN6_IS_ADDR_V4MAPPED(&socketAddress6.sin6_addr)) {
+                    if (LOGS_ENABLED) DEBUG_E("connection(%p) IPv4-mapped proxy endpoint rejected in strict IPv6 mode", this);
+                    closeSocket(1, -1);
+                    return;
+                }
                 ipv6 = true;
                 continueCheckAddress = false;
             }
@@ -136,6 +147,10 @@ void ConnectionSocket::openConnection(std::string address, uint16_t port, std::s
                 ConnectionsManager::getInstance(instanceNum).delegate->getHostByName(*proxyAddress, instanceNum, this);
                 return;
 #else
+                if (ConnectionsManager::getInstance(instanceNum).getIpStratagy() == USE_IPV6_STRICT) {
+                    closeSocket(1, -1);
+                    return;
+                }
                 struct hostent *he;
                 if ((he = gethostbyname(proxyAddress->c_str())) == nullptr) {
                     if (LOGS_ENABLED) DEBUG_E("connection(%p) can't resolve host %s address", this, proxyAddress->c_str());
@@ -160,8 +175,10 @@ void ConnectionSocket::openConnection(std::string address, uint16_t port, std::s
         if (ipv6) {
             socketAddress6.sin6_family = AF_INET6;
             socketAddress6.sin6_port = htons(port);
-            if (inet_pton(AF_INET6, address.c_str(), &socketAddress6.sin6_addr.s6_addr) != 1) {
-                if (LOGS_ENABLED) DEBUG_E("connection(%p) bad ipv6 %s", this, address.c_str());
+            if (inet_pton(AF_INET6, address.c_str(), &socketAddress6.sin6_addr.s6_addr) != 1
+                    || (ConnectionsManager::getInstance(instanceNum).getIpStratagy() == USE_IPV6_STRICT
+                        && IN6_IS_ADDR_V4MAPPED(&socketAddress6.sin6_addr))) {
+                if (LOGS_ENABLED) DEBUG_E("connection(%p) bad or IPv4-mapped ipv6 %s", this, address.c_str());
                 closeSocket(1, -1);
                 return;
             }
@@ -743,7 +760,14 @@ void ConnectionSocket::onHostNameResolved(std::string host, std::string ip, bool
     ConnectionsManager::getInstance(instanceNum).scheduleTask([&, host, ip, ipv6] {
         if (waitingForHostResolve == host) {
             waitingForHostResolve = "";
-            if (ip.empty() || inet_pton(ipv6 ? AF_INET6 : AF_INET, ip.c_str(), ipv6 ? (void*) &socketAddress6.sin6_addr : &socketAddress.sin_addr.s_addr) != 1) {
+            if (ConnectionsManager::getInstance(instanceNum).getIpStratagy() == USE_IPV6_STRICT && !ipv6) {
+                if (LOGS_ENABLED) DEBUG_E("connection(%p) IPv4 DNS result rejected in strict IPv6 mode", this);
+                closeSocket(1, -1);
+                return;
+            }
+            if (ip.empty() || inet_pton(ipv6 ? AF_INET6 : AF_INET, ip.c_str(), ipv6 ? (void*) &socketAddress6.sin6_addr : &socketAddress.sin_addr.s_addr) != 1
+                    || (ipv6 && ConnectionsManager::getInstance(instanceNum).getIpStratagy() == USE_IPV6_STRICT
+                        && IN6_IS_ADDR_V4MAPPED(&socketAddress6.sin6_addr))) {
                 if (LOGS_ENABLED) DEBUG_E("connection(%p) can't resolve host %s address via delegate", this, host.c_str());
                 closeSocket(1, -1);
                 return;

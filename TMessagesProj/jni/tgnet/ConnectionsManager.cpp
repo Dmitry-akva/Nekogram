@@ -4111,10 +4111,22 @@ void ConnectionsManager::setNetworkAvailable(bool value, int32_t type, bool slow
 void ConnectionsManager::setIpStrategy(uint8_t value) {
     scheduleTask([&, value] {
         lastProtocolUsefullData = false;
-        bool changed = ipStrategy != value;
+        uint8_t previousStrategy = ipStrategy;
+        bool changed = previousStrategy != value;
         ipStrategy = value;
         if (engineMode && changed) {
-            engineApplyAddresses(DEFAULT_DATACENTER_ID);
+            if (previousStrategy == USE_IPV6_STRICT || value == USE_IPV6_STRICT) {
+                // Rebuild proxy endpoints too: the engine has its own resolver for proxy hostnames.
+                engineApplyProxy();
+            } else {
+                engineApplyAddresses(DEFAULT_DATACENTER_ID);
+            }
+        } else if (changed && (previousStrategy == USE_IPV6_STRICT || value == USE_IPV6_STRICT)) {
+            // Drop active sockets when entering or leaving strict IPv6; otherwise an open IPv4
+            // connection could remain alive after the setting is enabled.
+            for (auto &datacenter : datacenters) {
+                datacenter.second->reconnectActiveConnections();
+            }
         }
     });
 }

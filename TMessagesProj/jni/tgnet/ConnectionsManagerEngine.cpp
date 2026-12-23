@@ -11,6 +11,9 @@
 // ids, containers, acknowledgements, salts, pings, reconnection, temporary keys (PFS) and initConnection.
 
 #include <algorithm>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <sys/socket.h>
 #include <cinttypes>
 #include <cmath>
 #include <deque>
@@ -146,18 +149,18 @@ void ConnectionsManager::initEngine() {
 void ConnectionsManager::engineCollectAddresses(Datacenter *datacenter, bool media, uint32_t connectionType, EngineSetupStorage &storage) {
     uint8_t strategy = getIpStratagy();
     std::vector<TcpAddress> *lists[2] = {nullptr, nullptr};
-    // Temp addresses (applyDnsConfig's backup ones) for the Temp connection, and for the key exchange while the
-    // datacenter has no permanent key (Datacenter::getCurrentAddress).
-    if (((connectionType & 0x0000ffff) == ConnectionTypeTemp || !datacenter->hasPermanentAuthKey()) && !datacenter->addressesIpv4Temp.empty()) {
+    const bool strictIpv6 = strategy == USE_IPV6_STRICT;
+    // Temp addresses are IPv4-only. In strict mode, never use that emergency fallback.
+    if (!strictIpv6 && ((connectionType & 0x0000ffff) == ConnectionTypeTemp || !datacenter->hasPermanentAuthKey()) && !datacenter->addressesIpv4Temp.empty()) {
         lists[0] = &datacenter->addressesIpv4Temp;
     } else {
         std::vector<TcpAddress> *ipv4 = media ? &datacenter->addressesIpv4Download : &datacenter->addressesIpv4;
         std::vector<TcpAddress> *ipv6 = media ? &datacenter->addressesIpv6Download : &datacenter->addressesIpv6;
         // Both families, the preferred one first: tgnet's Connection leaves a strategy that keeps failing for
         // USE_IPV4_IPV6_RANDOM, the engine walks on to the other family.
-        if (strategy == USE_IPV6_ONLY) {
+        if (strategy == USE_IPV6_ONLY || strictIpv6) {
             lists[0] = ipv6;
-            lists[1] = ipv4;
+            lists[1] = strictIpv6 ? nullptr : ipv4;
         } else {
             lists[0] = ipv4;
             lists[1] = ipv6;
@@ -168,6 +171,12 @@ void ConnectionsManager::engineCollectAddresses(Datacenter *datacenter, bool med
     // so it gets the same candidates.
     bool viaProxy = !proxyAddress.empty();
     auto add = [&](TcpAddress &address, int32_t port) {
+        if (strictIpv6) {
+            in6_addr ipv6Address{};
+            if (inet_pton(AF_INET6, address.address.c_str(), &ipv6Address) == 1 && IN6_IS_ADDR_V4MAPPED(&ipv6Address)) {
+                return;
+            }
+        }
         for (auto &added : storage.addresses) {
             if (added.port == port && address.address.size() == added.host.length && memcmp(address.address.data(), added.host.data, added.host.length) == 0) {
                 return;
@@ -236,13 +245,51 @@ void ConnectionsManager::engineCollectAddresses(Datacenter *datacenter, bool med
     }
 }
 
-static void engineFillProxy(MTProxy &proxy, const std::string &address, uint16_t port, const std::string &username, const std::string &password, const std::string &secret, EngineSetupStorage &storage) {
+static std::string engineResolveProxyHost(const std::string &address, bool strictIpv6) {
+    if (!strictIpv6 || address.empty()) {
+        return address;
+    }
+    in_addr ipv4{};
+    if (inet_pton(AF_INET, address.c_str(), &ipv4) == 1) {
+        return "::"; // Keep proxy mode enabled, but make an IPv4 literal unusable.
+    }
+    in6_addr ipv6{};
+    if (inet_pton(AF_INET6, address.c_str(), &ipv6) == 1) {
+        if (IN6_IS_ADDR_V4MAPPED(&ipv6)) {
+            return "::";
+        }
+        return address;
+    }
+    addrinfo hints{};
+    hints.ai_family = AF_INET6;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo *result = nullptr;
+    if (getaddrinfo(address.c_str(), nullptr, &hints, &result) != 0 || result == nullptr) {
+        return "::"; // No usable AAAA result: fail closed instead of resolving through IPv4.
+    }
+    std::string resolved = "::";
+    for (addrinfo *entry = result; entry != nullptr; entry = entry->ai_next) {
+        if (entry->ai_family == AF_INET6 && entry->ai_addr != nullptr) {
+            char buffer[INET6_ADDRSTRLEN] = {};
+            auto *address6 = reinterpret_cast<sockaddr_in6 *>(entry->ai_addr);
+            if (inet_ntop(AF_INET6, &address6->sin6_addr, buffer, sizeof(buffer)) != nullptr) {
+                resolved = buffer;
+                break;
+            }
+        }
+    }
+    freeaddrinfo(result);
+    return resolved;
+}
+
+static void engineFillProxy(MTProxy &proxy, const std::string &address, uint16_t port, const std::string &username, const std::string &password, const std::string &secret, EngineSetupStorage &storage, bool strictIpv6) {
     proxy = MTProxy{};
     if (address.empty()) {
         proxy.kind = MTProxyKindNone;
         return;
     }
-    proxy.host = storage.keep(address);
+    std::string proxyHost = engineResolveProxyHost(address, strictIpv6);
+    proxy.host = storage.keep(proxyHost);
     proxy.port = port;
     if (!secret.empty()) {
         proxy.kind = MTProxyKindMTProxy;
@@ -347,7 +394,7 @@ EngineSession *ConnectionsManager::getEngineSession(Datacenter *datacenter, uint
     setup.framing = MTFramingAbridged;
     setup.addresses = storage.addresses.data();
     setup.address_count = storage.addresses.size();
-    engineFillProxy(setup.proxy, proxyAddress, proxyPort, proxyUser, proxyPassword, proxySecret, storage);
+    engineFillProxy(setup.proxy, proxyAddress, proxyPort, proxyUser, proxyPassword, proxySecret, storage, getIpStratagy() == USE_IPV6_STRICT);
     ByteArray *authKey = datacenter->authKeyPerm;
     // A permanent key made a moment ago goes in after the session is made: only then does the engine give it its
     // immunity (session_pfs.rs PFS_PERMANENT_KEY_IMMUNITY, 60 s), in which refused binds are retried, not reported as
@@ -477,7 +524,7 @@ void ConnectionsManager::engineMakeAuthKey(Datacenter *datacenter) {
     setup.framing = MTFramingAbridged;
     setup.addresses = storage.addresses.data();
     setup.address_count = storage.addresses.size();
-    engineFillProxy(setup.proxy, proxyAddress, proxyPort, proxyUser, proxyPassword, proxySecret, storage);
+    engineFillProxy(setup.proxy, proxyAddress, proxyPort, proxyUser, proxyPassword, proxySecret, storage, getIpStratagy() == USE_IPV6_STRICT);
     setup.generate_key = 1;
     storage.publicKeys.push_back(storage.keep(publicKey));
     setup.public_keys_pem = storage.publicKeys.data();
@@ -637,7 +684,8 @@ void ConnectionsManager::engineApplyAddresses(uint32_t datacenterId) {
         EngineSetupStorage storage;
         uint32_t type = session.keyMaker ? ConnectionTypeGeneric : session.connectionType;
         engineCollectAddresses(datacenter, session.media, type, storage);
-        if (!storage.addresses.empty()) {
+        if (!storage.addresses.empty() || getIpStratagy() == USE_IPV6_STRICT) {
+            // An empty list is significant in strict mode: it removes stale IPv4 candidates.
             // The engine reconnects on any change of the list, its order included: only a changed set of addresses
             // goes to it, not the reordering engineCollectAddresses does by the working address.
             std::vector<std::string> kept = session.addresses;
@@ -659,7 +707,7 @@ void ConnectionsManager::engineApplyProxy() {
     for (auto &iter : engine->sessions) {
         EngineSetupStorage storage;
         MTProxy proxy;
-        engineFillProxy(proxy, proxyAddress, proxyPort, proxyUser, proxyPassword, proxySecret, storage);
+        engineFillProxy(proxy, proxyAddress, proxyPort, proxyUser, proxyPassword, proxySecret, storage, getIpStratagy() == USE_IPV6_STRICT);
         mt_session_set_proxy(EngineHost::getInstance()->engine(), iter.second.handle, &proxy);
     }
     // Static addresses go first through a proxy (engineCollectAddresses); what worked without it says nothing now.
@@ -919,7 +967,7 @@ void ConnectionsManager::engineCheckProxy(ProxyCheckInfo *proxyCheckInfo) {
     setup.framing = MTFramingAbridged;
     setup.addresses = storage.addresses.data();
     setup.address_count = storage.addresses.size();
-    engineFillProxy(setup.proxy, info->address, info->port, info->username, info->password, info->secret, storage);
+    engineFillProxy(setup.proxy, info->address, info->port, info->username, info->password, info->secret, storage, getIpStratagy() == USE_IPV6_STRICT);
     ByteArray *authKey = datacenter->authKeyPerm;
     setup.auth_key = MTBytes{authKey->bytes, authKey->length};
     storage.publicKeys.push_back(storage.keep(testBackend ? ENGINE_TEST_KEY : ENGINE_PRODUCTION_KEY));

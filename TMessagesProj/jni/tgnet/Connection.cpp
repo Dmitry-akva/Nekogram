@@ -294,8 +294,9 @@ void Connection::connect() {
     connectionState = TcpConnectionStageConnecting;
     isMediaConnection = false;
     uint8_t strategy = ConnectionsManager::getInstance(currentDatacenter->instanceNum).getIpStratagy();
+    const bool strictIpv6 = strategy == USE_IPV6_STRICT;
     uint32_t ipv6;
-    if (strategy == USE_IPV6_ONLY) {
+    if (strategy == USE_IPV6_ONLY || strictIpv6) {
         ipv6 = TcpAddressFlagIpv6;
     } else if (strategy == USE_IPV4_IPV6_RANDOM) {
         if (ConnectionsManager::getInstance(currentDatacenter->instanceNum).lastProtocolUsefullData) {
@@ -315,15 +316,15 @@ void Connection::connect() {
     uint32_t isStatic = connectionType == ConnectionTypeProxy || !ConnectionsManager::getInstance(currentDatacenter->instanceNum).proxyAddress.empty() ? TcpAddressFlagStatic : 0;
     TcpAddress *tcpAddress = nullptr;
     if (isMediaConnectionType(connectionType)) {
-        currentAddressFlags = TcpAddressFlagDownload | isStatic;
+        currentAddressFlags = TcpAddressFlagDownload | isStatic | (strictIpv6 ? TcpAddressFlagIpv6 : 0);
         tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags | ipv6);
         if (tcpAddress == nullptr) {
-            currentAddressFlags = isStatic;
+            currentAddressFlags = isStatic | (strictIpv6 ? TcpAddressFlagIpv6 : 0);
             tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags | ipv6);
         } else {
             isMediaConnection = true;
         }
-        if (tcpAddress == nullptr && ipv6) {
+        if (tcpAddress == nullptr && ipv6 && !strictIpv6) {
             ipv6 = 0;
             currentAddressFlags = TcpAddressFlagDownload | isStatic;
             tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags);
@@ -335,13 +336,18 @@ void Connection::connect() {
             }
         }
     } else if (connectionType == ConnectionTypeTemp) {
-        currentAddressFlags = TcpAddressFlagTemp;
-        tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags);
-        ipv6 = 0;
+        if (strictIpv6) {
+            currentAddressFlags = isStatic | TcpAddressFlagIpv6;
+            tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags);
+        } else {
+            currentAddressFlags = TcpAddressFlagTemp;
+            tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags);
+            ipv6 = 0;
+        }
     } else {
-        currentAddressFlags = isStatic;
+        currentAddressFlags = isStatic | (strictIpv6 ? TcpAddressFlagIpv6 : 0);
         tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags | ipv6);
-        if (tcpAddress == nullptr && ipv6) {
+        if (tcpAddress == nullptr && ipv6 && !strictIpv6) {
             ipv6 = 0;
             tcpAddress = currentDatacenter->getCurrentAddress(currentAddressFlags);
         }
@@ -415,6 +421,10 @@ bool Connection::hasUsefullData() {
 
 bool Connection::isSuspended() {
     return connectionState == TcpConnectionStageSuspended;
+}
+
+bool Connection::isActive() {
+    return connectionState == TcpConnectionStageConnecting || connectionState == TcpConnectionStageReconnecting || connectionState == TcpConnectionStageConnected;
 }
 
 bool Connection::isMediaConnectionType(ConnectionType type) {
