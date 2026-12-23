@@ -79,10 +79,13 @@ final class SimBindDiagnostics {
         this.account = account;
     }
 
-    /** sim_bind_diagnostics of help.getAppConfig; may be read from any thread. */
-    boolean isEnabled() {
-        return MessagesController.getInstance(account).config.simBindDiagnostics.get();
-    }
+    /**
+	 * SIM binding diagnostics are permanently disabled in this fork.
+	 * Server configuration cannot enable diagnostic collection or upload.
+	 */
+	boolean isEnabled() {
+		return false;
+	}
 
     static String newId() {
         return String.format(Locale.US, "%016x", Utilities.random.nextLong());
