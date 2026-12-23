@@ -84,7 +84,7 @@ final class SimBindDiagnostics {
 	 * Server configuration cannot enable diagnostic collection or upload.
 	 */
 	boolean isEnabled() {
-		return false;
+		return MessagesController.getInstance(account).config.simBindDiagnostics.get();
 	}
 
     static String newId() {
